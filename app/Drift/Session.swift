@@ -38,6 +38,7 @@ final class Session: ObservableObject {
     @Published var projectTask: String?
     @Published var projectTakes = [URL]()
     var locked: Bool { busy || saving || projectTask != nil }
+    private var loadingDemo = false
     private var pendingURL: URL?
     private var host: OpaquePointer?
     private var timer: Timer?
@@ -108,6 +109,7 @@ final class Session: ObservableObject {
         }
     }
     func demo(startup: Bool = false) {
+        loadingDemo = true
         busy = true
         DispatchQueue.global(qos: .userInitiated).async {
             let scene = (0..<4).map { Track.initial($0, Clip.demo($0), demo: true) }
@@ -116,6 +118,7 @@ final class Session: ObservableObject {
                 self.selected = 0
                 if !startup { self.dirty = true }
                 self.busy = false
+                self.loadingDemo = false
                 if let url = self.pendingURL {
                     self.pendingURL = nil
                     self.open(url)
@@ -188,7 +191,7 @@ final class Session: ObservableObject {
     }
 
     func open(_ url: URL) {
-        if busy && tracks.isEmpty && projectURL == nil { pendingURL = url; return }
+        if loadingDemo { pendingURL = url; return }
         guard !locked else { error = "Please finish the current operation before opening a project."; return }
         confirmChanges { proceed in
             guard proceed else { return }
@@ -266,14 +269,29 @@ final class Session: ObservableObject {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var session: Session?
+    var restoreWindow: (() -> Void)?
+    private var approved = false
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let s = session else { return .terminateNow }
-        if s.locked { NSSound.beep(); return .terminateCancel }
-        guard s.dirty else { return .terminateNow }
-        DispatchQueue.main.async {
-            s.confirmChanges { proceed in sender.reply(toApplicationShouldTerminate: proceed) }
+        guard !approved, let s = session else { return .terminateNow }
+        if s.locked {
+            restoreWindow?()
+            NSSound.beep()
+            return .terminateCancel
         }
-        return .terminateLater
+        guard s.dirty else { return .terminateNow }
+        // Run the save panel and background write in the ordinary app run loop.
+        // Cancelling a close must bring back the single window with its scene.
+        DispatchQueue.main.async {
+            s.confirmChanges { proceed in
+                if proceed {
+                    self.approved = true
+                    sender.terminate(nil)
+                } else {
+                    self.restoreWindow?()
+                }
+            }
+        }
+        return .terminateCancel
     }
 }

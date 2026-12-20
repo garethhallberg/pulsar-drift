@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct DriftApp: App {
+    @Environment(\.openWindow) private var openWindow
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var session = Session()
     var body: some Scene {
@@ -9,7 +10,10 @@ struct DriftApp: App {
             Studio(s: session)
                 .frame(minWidth: 940, minHeight: 680)
                 .preferredColorScheme(.dark)
-                .onAppear { delegate.session = session }
+                .onAppear {
+                    delegate.session = session
+                    delegate.restoreWindow = { openWindow(id: "drift") }
+                }
                 .onOpenURL { session.open($0) }
         }
         .defaultSize(width: 1120, height: 770)
@@ -111,6 +115,9 @@ struct Studio: View {
                 HStack {
                     Image(systemName: "waveform").foregroundStyle(sea)
                     Text(url.lastPathComponent).lineLimit(1)
+                    if s.projectTakes.contains(url) {
+                        Image(systemName: "folder.fill").foregroundStyle(sea).help("Included in this project")
+                    }
                     Spacer()
                     Button("Add layer") { s.add([url]) }.disabled(s.busy || s.tracks.count == 8)
                     Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
