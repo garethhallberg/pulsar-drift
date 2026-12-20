@@ -24,6 +24,10 @@ struct DriftApp: App {
                 Divider()
                 Button("Import Audio…") { session.choose() }.keyboardShortcut("i")
                     .disabled(session.locked || session.audition != nil)
+                Button("Export Audio…") { session.showExport = true }.keyboardShortcut("e")
+                    .disabled(session.locked || session.tracks.isEmpty)
+                Button("Sample Library") { session.showLibrary = session.editingWave || !session.showLibrary; session.editingWave = false }
+                    .keyboardShortcut("l").disabled(session.audition != nil || session.locked)
                 Button("Reconnect Audio") { session.connect() }.disabled(session.locked || session.audition != nil)
             }
             CommandGroup(replacing: .undoRedo) {
@@ -54,10 +58,24 @@ struct Studio: View {
                 Image(systemName: "water.waves").font(.largeTitle).foregroundStyle(sea)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(s.title + (s.dirty ? " •" : "")).font(.title2.bold()).lineLimit(1).truncationMode(.middle)
-                    Text(s.projectTask ?? (s.busy ? "Preparing audio…" : "\(s.tracks.count) layers   ·   48 kHz stereo" + (s.title == "Humber at dusk" ? "   ·   Synthesised demo" : "")))
-                        .foregroundStyle(.secondary)
+                    if s.exporting {
+                        Text("Rendering WAV…").foregroundStyle(sea)
+                    } else if let url = s.lastExport, s.projectTask == nil && !s.busy {
+                        Button("Show exported WAV") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                            .buttonStyle(.plain).foregroundStyle(sea)
+                    } else {
+                        Text(s.projectTask ?? (s.busy ? "Preparing audio…" : "\(s.tracks.count) layers   ·   48 kHz stereo" + (s.title == "Humber at dusk" ? "   ·   Synthesised demo" : "")))
+                            .foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
                 Spacer()
+                Button {
+                    if s.editingWave { s.editingWave = false; s.showLibrary = true }
+                    else { s.showLibrary.toggle() }
+                } label: { Image(systemName: s.showLibrary ? "books.vertical.fill" : "books.vertical") }
+                    .help("Sample library (⌘L)").disabled(s.audition != nil || s.busy)
+                Button { s.showExport = true } label: { Label("Export", systemImage: "square.and.arrow.up") }
+                    .disabled(s.locked || s.tracks.isEmpty).help("Export WAV or save a sample (⌘E)")
                 Menu {
                     Button("New Project") { s.newProject() }
                     Button("Open Project…") { s.chooseProject() }
@@ -83,6 +101,7 @@ struct Studio: View {
                     Waveform(s: s, track: current)
                         .id("\(s.projectID)-\(current.id)")
                 } else {
+                    if s.showLibrary { SampleLibrary(s: s); Divider() }
                     ScrollView {
                         VStack(spacing: 10) {
                             if s.tracks.isEmpty && !s.busy {
@@ -95,18 +114,27 @@ struct Studio: View {
                             takes
                         }.padding(18)
                     }
-                    Divider()
-                    ScrollView {
-                        if let track = s.current {
-                            Inspector(s: s, track: track).padding(18)
-                        }
-                    }.frame(width: 262).background(slate.opacity(0.6))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .dropDestination(for: URL.self) { urls, _ in
+                        guard !s.busy, !urls.isEmpty, urls.allSatisfy({ $0.isFileURL }) else { return false }
+                        s.add(urls)
+                        return true
+                    }
+                    if !s.showLibrary {
+                        Divider()
+                        ScrollView {
+                            if let track = s.current {
+                                Inspector(s: s, track: track).padding(18)
+                            }
+                        }.frame(width: 262).background(slate.opacity(0.6))
+                    }
                 }
             }
             Divider()
             transport
         }.background(ink).tint(sea)
         .disabled(s.projectTask != nil)
+        .sheet(isPresented: $s.showExport) { ExportPanel(s: s).preferredColorScheme(.dark) }
         .alert("Pulsar Drift", isPresented: Binding(get: { s.error != nil }, set: { if !$0 { s.error = nil } })) {
             Button("OK") { s.error = nil }
         } message: { Text(s.error ?? "") }
@@ -177,6 +205,10 @@ struct LaneView: View {
                 let mode = ["Loop","Event","Once"][Int(track.p.mode)]
                 Text(String(format: "%@  ·  %.1f s", mode, Double(track.region.length)/48000))
                     .font(.callout).foregroundStyle(.secondary)
+                let level = s.meters[track.id]
+                ProgressView(value: min(1, max(0, (20*log10(max(level,0.001))+60)/60)))
+                    .tint(level>1 ? Color.red : tint).controlSize(.small)
+                    .accessibilityLabel("Layer peak").help(String(format:"%.1f dBFS",20*log10(max(level,0.000001))))
             }.frame(width: 158, alignment: .leading)
             Canvas { context, size in
                 let mid = size.height/2

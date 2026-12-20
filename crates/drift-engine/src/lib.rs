@@ -15,6 +15,7 @@ pub struct Region {
     pub fade_in: u32,
     pub fade_out: u32,
     pub reverse: u32,
+    pub crossfade: u32,
 }
 impl Region {
     pub fn valid(self, frames: usize) -> bool {
@@ -27,6 +28,7 @@ impl Region {
             && self.fade_in <= n
             && self.fade_out <= n
             && self.reverse <= 1
+            && self.crossfade <= RATE as u32
     }
 }
 
@@ -88,6 +90,7 @@ pub struct Lane {
     pub params: Params,
     pub pos: f64,
     pub wait: usize,
+    pub peak: f32,
     seed: u32,
     variation: f32,
     offset: f32,
@@ -107,6 +110,7 @@ impl Default for Lane {
             params: Params::default(),
             pos: 0.,
             wait: 0,
+            peak: 0.,
             seed: 1,
             variation: 1.,
             offset: 0.,
@@ -180,6 +184,34 @@ impl Lane {
         }
         y
     }
+    fn overlap(&self) -> usize {
+        let frames = if self.params.region.end == 0 {
+            2400
+        } else {
+            self.params.region.crossfade as usize
+        };
+        frames.min(self.length() / 4)
+    }
+    fn joined(&self, t: f64, c: usize, fade: usize) -> f32 {
+        let mut x = self.sample(t, c);
+        if fade != 0 {
+            let tail = t - (self.length() - fade) as f64;
+            if tail >= 0. {
+                x += (self.sample(tail, c) - x) * (tail / fade as f64) as f32;
+            }
+        }
+        x
+    }
+    // A sample export is pre-fader. A baked loop begins after the overlap,
+    // where the live renderer resumes on every subsequent pass.
+    pub fn single_pass(&self, frame: usize, bake: bool) -> Frame {
+        let fade = if bake { self.overlap() } else { 0 };
+        let t = frame as f64 * self.params.speed as f64 + fade as f64;
+        if t >= self.length() as f64 {
+            return [0.; 2];
+        }
+        [self.joined(t, 0, fade), self.joined(t, 1, fade)]
+    }
     fn mix(&mut self, out: &mut Frame) {
         if self.audio.is_empty() || self.wait == usize::MAX {
             return;
@@ -192,27 +224,24 @@ impl Lane {
             self.weights = [self.blend[0].tick(), self.blend[1].tick()];
         }
         let n = self.length() as f64;
-        let fade = 2400f64.min(n / 4.);
+        let fade = self.overlap();
         let p = self.params;
         for (c, sum) in out.iter_mut().enumerate() {
-            let mut x = self.sample(self.pos, c);
-            if p.mode == 0 {
-                let tail = self.pos - (n - fade);
-                if tail >= 0. {
-                    x += (self.sample(tail, c) - x) * (tail / fade) as f32
-                }
-            } else {
+            let mut x = self.joined(self.pos, c, if p.mode == 0 { fade } else { 0 });
+            if p.mode != 0 {
                 x *= (self.pos.min(n - self.pos) / 240.).min(1.) as f32;
             }
             self.last[c] += self.filter * (x - self.last[c]);
             let side = if c == 0 { -self.offset } else { self.offset };
-            *sum += self.last[c] * self.gain[c].tick() * self.variation * (1. + side);
+            let value = self.last[c] * self.gain[c].tick() * self.variation * (1. + side);
+            self.peak = self.peak.max(value.abs());
+            *sum += value;
         }
         self.pos += p.speed as f64;
         if self.pos >= n {
             self.pos -= n;
             match p.mode {
-                0 => self.pos += fade,
+                0 => self.pos += fade as f64,
                 1 => {
                     self.wait = ((p.min_wait + random(&mut self.seed) * (p.max_wait - p.min_wait))
                         * RATE as f32)
@@ -343,6 +372,28 @@ pub fn demo(index: usize, out: &mut [Frame]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn baked_cycle_uses_same_overlap_as_live_loop() {
+        let mut m = Mixer::default();
+        let l = &mut m.lanes[0];
+        l.audio = (0..64).map(|i| [i as f32, -1.]).collect();
+        l.params.region = Region {
+            start: 8,
+            end: 40,
+            crossfade: 4,
+            ..Region::default()
+        };
+        assert_eq!(l.single_pass(0, false), [8., -1.]);
+        assert_eq!(l.single_pass(0, true), [12., -1.]);
+        assert_eq!(l.single_pass(26, true), [24., -1.]);
+        assert_eq!(l.single_pass(28, true), [0., 0.]);
+        m.prepare();
+        for _ in 0..32 {
+            m.tick();
+        }
+        assert_eq!(m.lanes[0].pos, 4.);
+        assert!(m.lanes[0].peak > 0.);
+    }
     #[test]
     fn region_and_preview() {
         let mut m = Mixer::default();

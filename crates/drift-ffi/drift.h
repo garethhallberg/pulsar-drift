@@ -5,7 +5,7 @@
 
 typedef struct DriftHost DriftHost;
 typedef struct DriftTake DriftTake;
-typedef struct { uint32_t start, end, fade_in, fade_out, reverse; } DriftRegion;
+typedef struct { uint32_t start, end, fade_in, fade_out, reverse, crossfade; } DriftRegion;
 typedef struct {
     float gain, pan, speed, distance, min_wait, max_wait, wind;
     uint32_t mode, mute, solo, seed;
@@ -31,4 +31,13 @@ bool drift_repair(const float *src, float *out, uint32_t frames, const DriftRepa
 bool drift_load_pair(DriftHost *, uint32_t lane, DriftParams, const float *wet, const float *dry, uint32_t frames);
 float drift_match(const float *dry, const float *wet, uint32_t frames);
 bool drift_compare(DriftHost *, float wet, float dry);
+// Offline handles stay on one background thread and never own a device.
+// lane = -1 renders the full scene, otherwise render one pre-fader source.
+typedef struct DriftRender DriftRender;
+DriftRender *drift_render_new(float wind);
+bool drift_render_add(DriftRender *, uint32_t lane, DriftParams, const float *, uint32_t frames);
+bool drift_render_block(DriftRender *, int32_t lane, bool bake, float *left, float *right, uint32_t frames);
+void drift_render_free(DriftRender *);
+bool drift_listen(DriftHost *, const float *, uint32_t frames);
+bool drift_levels(DriftHost *, float *meters8);
 #endif

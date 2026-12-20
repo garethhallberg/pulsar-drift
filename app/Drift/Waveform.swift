@@ -12,7 +12,7 @@ struct Waveform: View {
     @State private var offset = 0
     @State private var span: Int
     @State private var anchor: Int?
-    @State private var repairTab = true
+    @State private var tab = 0
     @State private var donor: Range<Int>?
     @State private var fadeDraft: Region?
 
@@ -36,12 +36,15 @@ struct Waveform: View {
             editor
             Divider()
             VStack(spacing: 0) {
-                Picker("Inspector", selection: $repairTab) {
-                    Text("Repair").tag(true)
-                    Text("Mix").tag(false)
+                Picker("Inspector", selection: $tab) {
+                    Text("Sample").tag(0)
+                    Text("Repair").tag(1)
+                    Text("Mix").tag(2)
                 }.labelsHidden().pickerStyle(.segmented).padding([.horizontal,.top], 14)
                 ScrollView {
-                    if repairTab {
+                    if tab == 0 {
+                        SampleTools(s: s, track: track, selection: $selection).padding(14)
+                    } else if tab == 1 {
                         RepairPanel(s: s, track: track, selection: $selection, donor: $donor)
                             .padding(14)
                     } else {
@@ -50,7 +53,8 @@ struct Waveform: View {
                 }
             }.frame(width: 272).background(slate.opacity(0.6))
         }
-        .onAppear { s.listen = .processed }
+        .onAppear { s.listen = .processed; s.waveRange = selection }
+        .onChange(of: selection) { _, newValue in s.waveRange = newValue }
     }
 
     var editor: some View {
@@ -77,6 +81,12 @@ struct Waveform: View {
                 Button("Fit selection") { zoom(selection.count, center: selection.lowerBound+selection.count/2) }
                 Button("Fit all") { zoom(n, center: n/2) }
             }
+            HStack(spacing: 0) {
+                ForEach(0...4, id: \.self) { tick in
+                    if tick > 0 { Spacer() }
+                    Text(String(format:"%.3f",Double(offset+span*tick/4)/48000))
+                }
+            }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             plot
             HStack {
                 Text(seconds(offset))
@@ -89,7 +99,7 @@ struct Waveform: View {
                 Text(seconds(selection.lowerBound) + " – " + seconds(selection.upperBound)).monospacedDigit()
                 Spacer()
                 Text(seconds(selection.count)).monospacedDigit().foregroundStyle(tint)
-                Button("Select all") { selection = 0..<n }.disabled(s.audition != nil)
+                Button("Select all") { selection = 0..<n }.keyboardShortcut("a").disabled(s.audition != nil)
             }
             HStack {
                 Button {
@@ -99,7 +109,7 @@ struct Waveform: View {
                 }.disabled(!s.ready || (blocked && s.audition == nil))
                 Spacer()
                 Group {
-                    Button("Trim") { s.apply(region.selecting(selection)) }
+                    Button("Trim") { s.apply(region.selecting(selection)) }.keyboardShortcut("t")
                         .disabled(selection == region.start..<region.end)
                     Button("New layer") { s.extract(selection) }.disabled(s.tracks.count >= 8)
                     Button {
@@ -196,7 +206,7 @@ struct Waveform: View {
                 let start = min(n-8,min(a,b))
                 selection = start..<max(start+8,max(a,b))
             }.onEnded { _ in anchor = nil })
-        }.frame(minHeight: 150, maxHeight: .infinity)
+        }.frame(minHeight: 124, maxHeight: .infinity)
     }
 }
 
@@ -385,5 +395,78 @@ private struct RepairPanel: View {
             }
             Button("Clear all repairs") { s.repair(Repairs()) }
         }
+    }
+}
+
+private struct SampleTools: View {
+    @ObservedObject var s: Session
+    let track: Track
+    @Binding var selection: Range<Int>
+    @State private var threshold = -48.0
+    @State private var crossfade: Double?
+    private var n: Int { track.clip.count }
+    private var region: Region { track.region }
+
+    private func endpoint(_ title: String, start: Bool) -> some View {
+        let value = Binding<Int>(get: { start ? selection.lowerBound : selection.upperBound }, set: { frame in
+            if start {
+                selection = max(0,min(frame,selection.upperBound-8))..<selection.upperBound
+            } else {
+                selection = selection.lowerBound..<min(n,max(frame,selection.lowerBound+8))
+            }
+        })
+        return HStack {
+            Text(title).frame(width: 34, alignment: .leading)
+            TextField(title, value: value, format: .number.grouping(.never)).monospacedDigit()
+            Stepper(title, value: value, in: 0...n).labelsHidden()
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            Text("Selection in frames").font(.headline)
+            endpoint("Start", start: true)
+            endpoint("End", start: false)
+            Button("Snap to zero crossings") { selection = track.output.zeroCrossings(selection) }
+                .help("Search within 10 ms of each boundary")
+            Divider()
+            HStack {
+                Text("Silence")
+                Slider(value: $threshold, in: -90 ... -12, step: 1).accessibilityLabel("Silence threshold")
+                Text("\(Int(threshold)) dB").monospacedDigit()
+            }
+            Button("Trim silence") {
+                if let r = track.output.trimSilence(in: selection, threshold: Float(pow(10,threshold/20))) {
+                    selection = r
+                    s.apply(region.selecting(r))
+                } else { s.error = "Nothing exceeds this threshold. Try a lower value." }
+            }
+            Button("Split at selection start") { s.split(at: selection.lowerBound) }
+                .disabled(selection.lowerBound < region.start+8 || selection.lowerBound > region.end-8 || s.tracks.count == 8)
+                .help("Divide the playback region into two independent layers")
+            Divider()
+            Text("Loop points").font(.headline)
+            Text(seconds(region.start) + " – " + seconds(region.end)).monospacedDigit()
+            Button("Set loop to selection") {
+                s.apply(region.selecting(selection))
+                s.edit(track.id) { $0.mode = 0 }
+            }
+            let value = Binding<Double>(get: { crossfade ?? Double(region.overlap) },set: { crossfade = $0 })
+            HStack {
+                Text("Crossfade")
+                Spacer()
+                Text("\(value.wrappedValue/48, specifier: "%.2f") ms").monospacedDigit()
+            }
+            Slider(value: value, in: 0...Double(min(48000,region.length/4)), step: 1, onEditingChanged: { active in
+                if !active, let frames = crossfade {
+                    var edited = region
+                    edited.crossfade = Int(frames)
+                    s.apply(edited)
+                    crossfade = nil
+                }
+            }).accessibilityLabel("Loop overlap")
+            Text("Use Loop selection to check the join. Choose Export to normalise, save a WAV or add a sample to the library.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.disabled(s.playing || s.locked)
     }
 }

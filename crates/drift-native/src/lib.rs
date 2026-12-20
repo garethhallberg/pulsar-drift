@@ -50,11 +50,14 @@ pub enum Command {
     Play(bool),
     Preview(usize, drift_engine::Region),
     Mix(f32, f32),
+    Listen(Vec<Frame>),
 }
 pub struct Status {
     pub history: History,
     pub elapsed: AtomicU64,
     pub peak: AtomicU32,
+    pub meters: [AtomicU32; LANES],
+    pub listening: AtomicBool,
     pub positions: [AtomicU64; LANES],
     pub failed: AtomicBool,
 }
@@ -64,6 +67,8 @@ impl Default for Status {
             history: History::new(),
             elapsed: 0.into(),
             peak: 0.into(),
+            meters: Default::default(),
+            listening: false.into(),
             positions: Default::default(),
             failed: false.into(),
         }
@@ -71,6 +76,8 @@ impl Default for Status {
 }
 struct Player {
     mixer: Mixer,
+    library: Vec<Frame>,
+    cursor: f64,
     commands: Consumer<Command>,
     retired: Producer<(Vec<Frame>, Vec<Frame>)>,
     status: Arc<Status>,
@@ -93,6 +100,11 @@ impl Player {
             }
             let Ok(cmd) = self.commands.pop() else { break };
             match cmd {
+                Command::Listen(audio) => {
+                    let old = std::mem::replace(&mut self.library, audio);
+                    let _ = self.retired.push((old, vec![]));
+                    self.cursor = 0.;
+                }
                 Command::Compare(weights) => self.mixer.compare(weights),
                 Command::Load(i, a, original, p) => {
                     self.mixer.stop_preview();
@@ -171,6 +183,34 @@ impl Player {
                 self.phase += step;
             }
         }
+        // Library listening is monitor-only and never changes scene history.
+        if self.cursor < self.library.len() as f64 {
+            for frame in data.chunks_exact_mut(channels) {
+                let i = self.cursor as usize;
+                if i >= self.library.len() {
+                    break;
+                }
+                let frac = (self.cursor - i as f64) as f32;
+                let edge = (self.cursor.min(self.library.len() as f64 - self.cursor) / 240.).min(1.)
+                    as f32;
+                if !self.playing {
+                    self.volume += 0.004 * (self.target - self.volume);
+                }
+                for (c, sample) in frame.iter_mut().take(2).enumerate() {
+                    let a = self.library[i][c];
+                    let b = self.library[(i + 1).min(self.library.len() - 1)][c];
+                    *sample = (*sample + (a + (b - a) * frac) * self.volume * edge).clamp(-1., 1.);
+                }
+                self.cursor += step;
+            }
+        }
+        self.status
+            .listening
+            .store(self.cursor < self.library.len() as f64, Relaxed);
+        for (meter, lane) in self.status.meters.iter().zip(&mut self.mixer.lanes) {
+            meter.fetch_max(lane.peak.to_bits(), Relaxed);
+            lane.peak = 0.;
+        }
         self.status.elapsed.store(self.elapsed, Relaxed);
         self.status.peak.fetch_max(peak.to_bits(), Relaxed);
         for (pos, l) in self.status.positions.iter().zip(&self.mixer.lanes) {
@@ -202,6 +242,8 @@ impl Host {
         let errors = status.clone();
         let mut player = Player {
             mixer: Mixer::default(),
+            library: vec![],
+            cursor: 0.,
             commands,
             retired: back,
             status: status.clone(),
@@ -248,6 +290,8 @@ mod tests {
         let status = Arc::new(Status::default());
         let mut p = Player {
             mixer: Default::default(),
+            library: vec![],
+            cursor: 0.,
             commands,
             retired,
             status: status.clone(),

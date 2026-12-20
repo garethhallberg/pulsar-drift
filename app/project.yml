@@ -9,8 +9,8 @@ targets:
     sources: [Drift]
     settings:
       base:
-        MARKETING_VERSION: "0.4"
-        CURRENT_PROJECT_VERSION: 4
+        MARKETING_VERSION: "0.5"
+        CURRENT_PROJECT_VERSION: 5
         PRODUCT_NAME: Pulsar Drift
         PRODUCT_BUNDLE_IDENTIFIER: com.sunkisland.PulsarDrift
         GENERATE_INFOPLIST_FILE: YES

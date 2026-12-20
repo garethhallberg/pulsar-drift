@@ -36,7 +36,24 @@ Open **Edit waveform → Repair** and stop playback before applying changes. The
 - **Loop selection** lets you compare Original, Processed and Difference without restarting playback. Match levels attenuates the louder side using stereo RMS over the selection. Difference plays original minus processed without level matching. A patch contributes both removed and replacement sounds. Captures include the audition just as heard before monitor volume.
 - Orange marks show gain edits and cyan marks show patches. Select an edit in the list to return to it. Remove individual edits, undo and redo, or clear all repairs. Edits run in list order, drawing patch material from the untreated source. Filters run last. The original file stays untouched.
 
-Version 0.4 opens 0.2 and 0.3 projects. Saving writes version 3 of the project format. Use Save As to keep a copy for older builds.
+## Prepare a sample
+
+Use **Edit waveform → Sample**. The ruler reads seconds. Enter exact start and end frames at 48 kHz or adjust them with the steppers. The end is exclusive. ⌘A selects the full recording and ⌘T trims to the selection.
+
+- **Snap to zero crossings** searches within 10 ms of each endpoint for a quiet crossing of the stereo sum. Both channels stay aligned. An endpoint stays put if no crossing is found.
+- **Trim silence** trims the selection to frames that reach the threshold in either channel. Undo with ⌘Z.
+- **Split at selection start** turns a playback region into two simultaneous, independent layers. It needs one free layer. The second part opens in the editor. Remove the new layer and undo the trim on the first to revert.
+- **Set loop to selection** applies the range as loop points. Crossfade adjusts the overlap up to one second or a quarter of the region, whichever is shorter. Audition with Loop selection.
+
+## Export and sample library
+
+Press **⌘E** for a stereo WAV. Choose 16-bit or 24-bit PCM or 32-bit float at 24, 44.1, 48 or 96 kHz. Exports are limited to ten minutes of output. Turn off **Include repairs and filters** for the untreated source with the same timing. Optional peak normalisation runs after sample-rate conversion, using one gain for both channels. An integer export above full scale is blocked before the destination changes.
+
+- **Selection** in the waveform editor and **Layer** print one pass with playback speed, reverse and fades, before mixer level, pan, distance and scene wind. **Bake loop crossfade** prints one repeating cycle, shortened by the overlap.
+- **Scene** renders from the start for the specified duration, including the layer mixer, mute, solo and seeded event timing. The renderer takes a snapshot and runs independently of playback and capture. Monitor volume is excluded.
+- Choose **Save in sample library** to keep a named WAV with waveform, location, tags, date and favourite status in `~/Music/Pulsar Drift/Samples`. Use **⌘L** to search, filter favourites and audition through the monitor without recording the preview into history. Drag a sample to the layers or click **+**. Samples used as layers travel with the project.
+
+Version 0.5 reads 0.2–0.4 projects. Saving writes version 4 of the project format. Use Save As to keep a copy for older builds.
 
 ## Projects
 
@@ -46,7 +63,7 @@ Each .drift package contains a versioned JSON manifest, copies of the original r
 
 The takes list also shows the Mac’s local WAV library. A folder symbol marks project takes. Other local recordings only travel with the project if used in a layer. WAVs in Music remain available after discarding a scene. Use File → Reconnect Audio after changing output devices.
 
-Split, extension and AI are future work.
+Procedural extension and optional AI are future work.
 
 ## Checks
 

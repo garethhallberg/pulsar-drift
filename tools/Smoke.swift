@@ -73,7 +73,7 @@ struct Smoke {
             samples[i*2+1] = 0.125
         }
         precondition(drift_load(host, 0, test, samples, 48000))
-        let r = DriftRegion(start: 12000, end: 24000, fade_in: 0, fade_out: 0, reverse: 1)
+        let r = DriftRegion(start: 12000, end: 24000, fade_in: 0, fade_out: 0, reverse: 1, crossfade: 480)
         precondition(drift_preview(host, 0, r))
         Thread.sleep(forTimeInterval: 1.3)
         precondition(drift_play(host, false))
@@ -104,6 +104,21 @@ struct Smoke {
             }
         }
         precondition(drift_play(host, false))
+        Thread.sleep(forTimeInterval: 0.1)
+        var elapsed: UInt64 = 0, history: UInt64 = 0, pk: Float = 0
+        var positions = [UInt64](repeating: 0, count: 8)
+        var meters = [Float](repeating: 0, count: 8)
+        precondition(drift_poll(host, &elapsed, &history, &pk, &positions))
+        let before = history
+        _ = drift_levels(host, &meters)
+        precondition(meters[0] > 0 && meters[3] > 0)
+        precondition(drift_listen(host, samples, 48000))
+        Thread.sleep(forTimeInterval: 0.2)
+        precondition(drift_levels(host,&meters))
+        precondition(drift_poll(host, &elapsed, &history, &pk, &positions))
+        precondition(before == history && elapsed == 0)
+        precondition(drift_listen(host,nil,0))
+        print("Metering and monitor-only library preview passed.")
         print("Processed, matched original, dry and difference monitoring passed.")
         print("Core Audio, stop, capture, 24-bit stereo WAV and reimport passed for \(clip.count) frames.")
     }

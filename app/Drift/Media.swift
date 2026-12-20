@@ -156,3 +156,33 @@ final class Capture: @unchecked Sendable {
         return url
     }
 }
+
+extension Clip {
+    func trimSilence(in range: Range<Int>, threshold: Float) -> Range<Int>? {
+        func audible(_ i: Int) -> Bool {
+            max(abs(samples[i*2]),abs(samples[i*2+1])) >= threshold
+        }
+        guard let start = range.first(where: audible), let end = range.last(where: audible) else { return nil }
+        let lower = max(range.lowerBound, min(start,range.upperBound-8))
+        return lower..<max(end+1,lower+8)
+    }
+
+    // Keep channels locked. Prefer crossings with little energy on either side.
+    func zeroCrossings(_ range: Range<Int>) -> Range<Int> {
+        func nearest(_ frame: Int, minFrame: Int, maxFrame: Int) -> Int {
+            let lo = max(1,minFrame,frame-480), hi = min(count-1,maxFrame,frame+480)
+            guard lo <= hi else { return frame }
+            var best = frame
+            var score = Float.infinity
+            for i in lo...hi {
+                let a = samples[2*i-2], b = samples[2*i-1], c = samples[2*i], d = samples[2*i+1]
+                guard (a+b)*(c+d) <= 0 else { continue }
+                let cost = (abs(a)+abs(b)+abs(c)+abs(d))/displayScale + Float(abs(i-frame))/480
+                if cost < score { best = i; score = cost }
+            }
+            return best
+        }
+        let start = nearest(range.lowerBound, minFrame: 0, maxFrame: range.upperBound-8)
+        return start..<nearest(range.upperBound, minFrame: start+8, maxFrame: count)
+    }
+}

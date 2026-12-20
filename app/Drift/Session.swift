@@ -23,6 +23,15 @@ struct Track: Identifiable {
 }
 
 final class Session: ObservableObject {
+    @Published var showExport = false
+    @Published var exporting = false
+    @Published var lastExport: URL?
+    @Published var showLibrary = false
+    @Published var library = [Sample]()
+    @Published var listening: UUID?
+    @Published var meters = [Float](repeating: 0, count: 8)
+    @Published var waveRange: Range<Int>?
+    private var listenRequest: UUID?
     @Published var tracks = [Track]()
     @Published var selected = 0
     @Published var editingWave = false
@@ -51,7 +60,7 @@ final class Session: ObservableObject {
     @Published var dirty = false
     @Published var projectTask: String?
     @Published var projectTakes = [URL]()
-    var locked: Bool { busy || saving || projectTask != nil }
+    var locked: Bool { exporting || busy || saving || projectTask != nil }
     private var loadingDemo = false
     private var pendingURL: URL?
     private var host: OpaquePointer?
@@ -63,6 +72,7 @@ final class Session: ObservableObject {
 
     init(startAudio: Bool = true) {
         guard startAudio else { return }
+        library = Sample.load()
         refresh()
         connect()
         demo(startup: true)
@@ -72,6 +82,8 @@ final class Session: ObservableObject {
     func connect() {
         timer?.invalidate()
         drift_close(host)
+        listening = nil
+        listenRequest = nil
         audition = nil
         playing = false
         history = 0
@@ -95,6 +107,10 @@ final class Session: ObservableObject {
             audition = nil
             return
         }
+        var values = [Float](repeating: 0, count: 8)
+        if !drift_levels(host, &values), listening != nil { listening = nil }
+        for i in values.indices where meters[i] > 0.0001 { values[i] = max(values[i], meters[i]*0.78) }
+        if values != meters { meters = values }
         if h != history { history = h }
         if e != elapsed { elapsed = e }
         if peak != pk { peak = pk }
@@ -202,6 +218,19 @@ final class Session: ObservableObject {
     func redoRegion() {
         if let next = future[selected]?.last { change(next, .redo) }
     }
+    func split(at frame: Int) {
+        guard let t = current, !playing, !locked, tracks.count < 8,
+              frame >= t.region.start+8, frame <= t.region.end-8 else { return }
+        let right = frame..<t.region.end
+        let left = t.region.start..<frame
+        extract(right)
+        guard selected != t.id else { return }
+        let newID = selected
+        selected = t.id
+        apply(t.region.selecting(left))
+        selected = newID
+    }
+
     func extract(_ range: Range<Int>) {
         guard !playing, !locked, let t = current,
               let slot = (0..<8).first(where: { i in !tracks.contains { $0.id == i } }) else { return }
@@ -268,10 +297,11 @@ final class Session: ObservableObject {
         guard !busy, !urls.isEmpty else { return }
         let slots = (0..<8).filter { i in !tracks.contains { $0.id == i } }
         guard urls.count <= slots.count else { error = "Only \(slots.count) of eight layers are free. Remove a layer first."; return }
+        let names = Dictionary(uniqueKeysWithValues: library.map { ($0.url.path,$0.name) })
         busy = true
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let additions = try zip(slots, urls).map { Track.initial($0.0, try Clip.read($0.1)) }
+                let additions = try zip(slots, urls).map { Track.initial($0.0, try Clip.read($0.1, name: names[$0.1.path])) }
                 DispatchQueue.main.async {
                     for t in additions where self.load(t) { self.tracks.append(t); self.selected = t.id; self.dirty = true }
                     self.busy = false
@@ -279,6 +309,84 @@ final class Session: ObservableObject {
             } catch { DispatchQueue.main.async { self.error = error.localizedDescription; self.busy = false } }
         }
     }
+    func stopListening() {
+        listenRequest = nil
+        listening = nil
+        if ready { check(drift_listen(host,nil,0)) }
+    }
+
+    func hear(_ sample: Sample) {
+        if listening == sample.id { stopListening(); return }
+        let request = UUID()
+        listenRequest = request
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try Clip.read(sample.url) }
+            DispatchQueue.main.async {
+                guard self.listenRequest == request else { return }
+                do {
+                    let clip = try result.get()
+                    if self.check(drift_listen(self.host,clip.samples,UInt32(clip.count))) { self.listening = sample.id }
+                } catch { self.error = error.localizedDescription }
+            }
+        }
+    }
+    func favourite(_ item: Sample) {
+        guard let i = library.firstIndex(where: { $0.id == item.id }) else { return }
+        var updated = item
+        updated.favourite.toggle()
+        do { try updated.store(); library[i] = updated }
+        catch { self.error = error.localizedDescription }
+    }
+
+    func export(_ options: ExportOptions, sample: Sample?) {
+        guard !locked else { return }
+        let url: URL
+        if let sample { url = sample.url }
+        else {
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.wav]
+            panel.nameFieldStringValue = (options.scope == .scene ? title : current?.clip.name ?? title) + ".wav"
+            guard panel.runModal() == .OK, let chosen = panel.url else { return }
+            url = chosen
+        }
+        let destination = url.resolvingSymlinksInPath().path
+        let protected = tracks.compactMap { $0.clip.url } + displayedTakes + library.map(\.url)
+        guard !protected.contains(where: { $0.resolvingSymlinksInPath().path.caseInsensitiveCompare(destination) == .orderedSame }),
+              !url.pathComponents.contains(where: { $0.lowercased().hasSuffix(".drift") }) else {
+            error = "Choose a new filename outside the project to preserve the original audio."
+            return
+        }
+        let job = Bounce(tracks: tracks, selected: selected, selection: waveRange, wind: wind, options: options)
+        lastExport = nil
+        exporting = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                if sample != nil {
+                    try FileManager.default.createDirectory(at: Sample.folder, withIntermediateDirectories: true)
+                }
+                _ = try job.write(to: url)
+                let stored: Sample?
+                if var item = sample {
+                    let clip = try Clip.read(url)
+                    item.seconds = Double(clip.count)/48000
+                    item.peaks = clip.peaks
+                    try item.store()
+                    stored = item
+                } else { stored = nil }
+                DispatchQueue.main.async {
+                    self.exporting = false
+                    self.lastExport = url
+                    if let stored { self.library.insert(stored, at: 0) }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.exporting = false
+                    self.error = error.localizedDescription
+                }
+            }
+        }
+    }
+
     func choose() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.audio]
@@ -302,6 +410,7 @@ final class Session: ObservableObject {
     }
 
     private func install(_ scene: Project, url: URL?) {
+        lastExport = nil
         projectID = UUID()
         editingWave = false
         listen = .processed

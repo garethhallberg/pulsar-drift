@@ -11,6 +11,13 @@ struct Region: Codable, Equatable {
     var fadeIn = 0
     var fadeOut = 0
     var reverse = false
+    // Older projects used a fixed 50 ms overlap capped at a quarter of the clip.
+    var crossfade: Int?
+    var overlap: Int { min(length/4, crossfade ?? 2400) }
+    static func == (a: Region, b: Region) -> Bool {
+        a.start == b.start && a.end == b.end && a.fadeIn == b.fadeIn && a.fadeOut == b.fadeOut &&
+        a.reverse == b.reverse && a.overlap == b.overlap
+    }
     var length: Int { end - start }
 
     init(_ start: Int, _ end: Int) { self.start = start; self.end = end }
@@ -20,20 +27,22 @@ struct Region: Codable, Equatable {
         fadeIn = Int(value.fade_in)
         fadeOut = Int(value.fade_out)
         reverse = value.reverse != 0
+        if value.end != 0 { crossfade = Int(value.crossfade) }
     }
     func valid(_ frames: Int) -> Bool {
         start >= 0 && end <= frames && end > start && length >= 8 &&
-            (0...length).contains(fadeIn) && (0...length).contains(fadeOut)
+            (0...48000).contains(crossfade ?? 0) && (0...length).contains(fadeIn) && (0...length).contains(fadeOut)
     }
     var native: DriftRegion {
         DriftRegion(start: UInt32(start), end: UInt32(end), fade_in: UInt32(fadeIn),
-                    fade_out: UInt32(fadeOut), reverse: reverse ? 1 : 0)
+                    fade_out: UInt32(fadeOut), reverse: reverse ? 1 : 0, crossfade: UInt32(overlap))
     }
     func selecting(_ range: Range<Int>) -> Region {
         var r = Region(range.lowerBound, range.upperBound)
         r.fadeIn = min(fadeIn, r.length)
         r.fadeOut = min(fadeOut, r.length)
         r.reverse = reverse
+        r.crossfade = crossfade
         return r
     }
 }
@@ -115,7 +124,7 @@ struct Project {
         let manifest = try file("Project.json", in: url)
         let data = try Data(contentsOf: manifest)
         let m = try JSONDecoder().decode(Manifest.self, from: data)
-        guard (1...3).contains(m.version) else { throw DriftError("Unsupported Drift project version \(m.version).") }
+        guard (1...4).contains(m.version) else { throw DriftError("Unsupported Drift project version \(m.version).") }
         guard m.layers.count <= 8, Set(m.layers.map(\.id)).count == m.layers.count,
               (0...1).contains(m.wind), (0...1).contains(m.monitor),
               m.layers.isEmpty || m.layers.contains(where: { $0.id == m.selected }),
@@ -167,7 +176,7 @@ struct Project {
             try fm.copyItem(at: take, to: staging.appendingPathComponent(name))
             return name
         }
-        let m = Manifest(version: 3, layers: layers, selected: selected, wind: wind, monitor: monitor, takes: names)
+        let m = Manifest(version: 4, layers: layers, selected: selected, wind: wind, monitor: monitor, takes: names)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(m).write(to: staging.appendingPathComponent("Project.json"))

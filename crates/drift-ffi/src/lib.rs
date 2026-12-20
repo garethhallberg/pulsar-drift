@@ -205,3 +205,95 @@ extern "C" fn drift_compare(h: Option<&mut Host>, wet: f32, dry: f32) -> bool {
         && (0.0..=1.).contains(&dry)
         && h.is_some_and(|h| h.send(Command::Compare([wet, dry])))
 }
+
+struct Render {
+    mixer: drift_engine::Mixer,
+    cursor: usize,
+}
+#[no_mangle]
+extern "C" fn drift_render_new(wind: f32) -> *mut Render {
+    if !(0.0..=1.).contains(&wind) {
+        return ptr::null_mut();
+    }
+    let mut mixer = drift_engine::Mixer::default();
+    mixer.wind = wind;
+    Box::into_raw(Box::new(Render { mixer, cursor: 0 }))
+}
+#[no_mangle]
+unsafe extern "C" fn drift_render_add(
+    render: Option<&mut Render>,
+    id: u32,
+    p: Params,
+    data: *const Frame,
+    n: u32,
+) -> bool {
+    let Some(r) = render else { return false };
+    if id as usize >= LANES
+        || data.is_null()
+        || !(8..=RATE * 600).contains(&(n as usize))
+        || !p.valid()
+        || !p.region.valid(n as usize)
+    {
+        return false;
+    }
+    let l = &mut r.mixer.lanes[id as usize];
+    l.audio = slice::from_raw_parts(data, n as usize).to_vec();
+    l.params = p;
+    l.rewind();
+    true
+}
+#[no_mangle]
+unsafe extern "C" fn drift_render_free(render: *mut Render) {
+    if !render.is_null() {
+        drop(Box::from_raw(render))
+    }
+}
+#[no_mangle]
+unsafe extern "C" fn drift_render_block(
+    render: Option<&mut Render>,
+    id: i32,
+    bake: bool,
+    left: *mut f32,
+    right: *mut f32,
+    n: u32,
+) -> bool {
+    let Some(r) = render else { return false };
+    if !(-1..LANES as i32).contains(&id) || left.is_null() || right.is_null() {
+        return false;
+    }
+    r.mixer.prepare();
+    for i in 0..n as usize {
+        let frame = if id < 0 {
+            r.mixer.tick()
+        } else {
+            r.mixer.lanes[id as usize].single_pass(r.cursor, bake)
+        };
+        *left.add(i) = frame[0];
+        *right.add(i) = frame[1];
+        r.cursor += 1;
+    }
+    true
+}
+#[no_mangle]
+unsafe extern "C" fn drift_listen(host: Option<&mut Host>, data: *const Frame, n: u32) -> bool {
+    if n as usize > RATE * 600 || (n != 0 && data.is_null()) {
+        return false;
+    }
+    let audio = if n == 0 {
+        vec![]
+    } else {
+        slice::from_raw_parts(data, n as usize).to_vec()
+    };
+    host.is_some_and(|h| h.send(Command::Listen(audio)))
+}
+#[no_mangle]
+unsafe extern "C" fn drift_levels(host: Option<&mut Host>, meters: *mut f32) -> bool {
+    let Some(h) = host else { return false };
+    if meters.is_null() {
+        return false;
+    }
+    for (i, m) in h.status.meters.iter().enumerate() {
+        *meters.add(i) = f32::from_bits(m.swap(0, Relaxed));
+    }
+    h.status.listening.load(Relaxed)
+}

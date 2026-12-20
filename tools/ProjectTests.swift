@@ -20,7 +20,7 @@ struct ProjectTests {
         let audio = try Clip.read(original)
         var lane = Track.initial(7, audio)
         lane.p = DriftParams(gain: 0.31, pan: -0.43, speed: 1.15, distance: 0.26,
-                             min_wait: 2.75, max_wait: 44, wind: -0.3, mode: 1, mute: 1, solo: 1, seed: 5678, region: DriftRegion(start: 103, end: 14250, fade_in: 17, fade_out: 321, reverse: 1))
+                             min_wait: 2.75, max_wait: 44, wind: -0.3, mode: 1, mute: 1, solo: 1, seed: 5678, region: DriftRegion(start: 103, end: 14250, fade_in: 17, fade_out: 321, reverse: 1, crossfade: 480))
         let demo = Track.initial(3, Clip.demo(3), demo: true)
         let session = Session(startAudio: false)
         session.tracks = [lane]
@@ -34,6 +34,17 @@ struct ProjectTests {
         precondition(session.tracks.count == 2 && session.current?.region == Region(1550,1660))
         precondition(session.tracks[0].region == Region(1500,2200))
         precondition(session.current?.clip.samples == audio.samples)
+        session.selected = 7
+        session.split(at: 1700)
+        precondition(session.tracks.count == 3 && session.tracks[0].region.end == 1700)
+        precondition(session.current?.region.start == 1700 && session.current?.region.end == 2200)
+        let padded = Clip(name: "Test", samples: [Float](repeating: 0, count: 40) +
+            [Float](repeating: 0.5, count: 40) + [Float](repeating: -0.5, count: 40) +
+            [Float](repeating: 0, count: 40))
+        precondition(padded.trimSilence(in: 0..<80, threshold: 0.01) == 20..<60)
+        precondition(padded.trimSilence(in: 0..<20, threshold: 0.01) == nil)
+        let cross = Clip(name: "Zero", samples: [Float](repeating: -0.1, count: 128) + [Float](repeating: 0.1, count: 128))
+        precondition(cross.zeroCrossings(62..<125).lowerBound == 64)
         let left = audio.envelope(0..<audio.count)
         precondition(left.x < -0.9 && left.y > 0.9 && left.x == left.z)
         let repairs = Repairs(highPass: 70, notch: 50, edits: [
@@ -68,6 +79,58 @@ struct ProjectTests {
             fatalError("Overlapping donor accepted")
         } catch {}
         let scene = Project(tracks: [lane, demo], selected: 7, wind: 0.36, monitor: 0.25, takes: [original])
+        let exportURL = root.appendingPathComponent("Render.wav")
+        for (rate, bits) in [(24000,16),(44100,24),(48000,32),(96000,24)] {
+            var opts = ExportOptions(scope: .selection, rate: rate, bits: bits)
+            opts.normalise = true
+            opts.target = -3
+            let bounce = Bounce(tracks: [lane], selected: 7, selection: 1000..<12500, wind: 0.5, options: opts)
+            let peak = try bounce.write(to: exportURL)
+            let file = try AVAudioFile(forReading: exportURL)
+            precondition(file.length == Int64((11500.0 / Double(lane.p.speed) * Double(rate) / 48000).rounded()))
+            precondition(abs(peak - 0.70795) < 0.001)
+            let data = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: UInt32(file.length))!
+            try file.read(into: data)
+            let actual = (0..<Int(data.frameLength)).map { abs(data.floatChannelData![0][$0]) }.max()!
+            precondition(abs(actual-peak)<0.001)
+        }
+        var raw = ExportOptions(scope: .selection, bits: 32)
+        raw.processed = false
+        _ = try Bounce(tracks: [lane], selected: 7, selection: 1000..<2000, wind: 0.5, options: raw).write(to: exportURL)
+        let bypass = try Clip.read(exportURL)
+        raw.processed = true
+        _ = try Bounce(tracks: [lane], selected: 7, selection: 1000..<2000, wind: 0.5, options: raw).write(to: exportURL)
+        let processed = try Clip.read(exportURL)
+        precondition(bypass.samples != processed.samples && bypass.count == processed.count)
+        var options = ExportOptions(scope: .layer)
+        options.bakeLoop = true
+        _ = try Bounce(tracks: [lane], selected: 7, selection: nil, wind: 0.5, options: options).write(to: exportURL)
+        let cycle = try AVAudioFile(forReading: exportURL)
+        precondition(cycle.length == Int64((Double(lane.region.length-480)/Double(lane.p.speed)).rounded()))
+        options.scope = .scene
+        options.duration = 180
+        _ = try Bounce(tracks: [demo], selected: 3, selection: nil, wind: 0.5, options: options).write(to: exportURL)
+        let full = try AVAudioFile(forReading: exportURL)
+        precondition(full.length == 8640000)
+        var hot = demo
+        hot.clip = Clip(name: "Over", samples: [Float](repeating: 1.5, count: 9600))
+        options.scope = .layer
+        options.bakeLoop = false
+        do {
+            _ = try Bounce(tracks: [hot], selected: 3, selection: nil, wind: 0.5, options: options).write(to: exportURL)
+            fatalError("Integer clipping accepted")
+        } catch let error as DriftError { precondition(error.message.contains("clipping")) }
+        let intact = try AVAudioFile(forReading: exportURL)
+        precondition(intact.length == 8640000)
+        var item = Sample(name: "Dock / boats", location: "Hull", tags: "diesel, water", favourite: true)
+        item.peaks = [0.1,0.9]
+        let libraryFile = root.appendingPathComponent(item.url.lastPathComponent)
+        try fm.copyItem(at: original, to: libraryFile)
+        try item.store(in: root)
+        let items = Sample.load(in: root)
+        precondition(items.count == 1 && items[0].name == item.name && items[0].favourite && items[0].peaks == item.peaks)
+        print("Passed library storage, split, silence and zero crossings.")
+        print("Passed selection, layer loop, scene, normalisation, clipping and four WAV rates.")
         let first = root.appendingPathComponent("Quay.drift")
         _ = try scene.write(to: first)
         try fm.removeItem(at: original)
@@ -102,13 +165,23 @@ struct ProjectTests {
         precondition(independent.tracks[0].clip.samples == audio.samples)
         let json = copy.appendingPathComponent("Project.json")
         var legacy = try JSONSerialization.jsonObject(with: Data(contentsOf: json)) as! [String:Any]
-        legacy["version"] = 2
+        legacy["version"] = 3
         var layers = legacy["layers"] as! [[String:Any]]
+        for i in layers.indices {
+            var region = layers[i]["region"] as! [String:Any]
+            region.removeValue(forKey: "crossfade")
+            layers[i]["region"] = region
+        }
+        legacy["layers"] = layers
+        try JSONSerialization.data(withJSONObject: legacy).write(to: json)
+        let v3 = try Project.read(copy)
+        precondition(v3.tracks[0].region.overlap == 2400 && v3.tracks[0].output.samples == repaired)
+        legacy["version"] = 2
         for i in layers.indices { layers[i]["repairs"] = nil }
         legacy["layers"] = layers
         try JSONSerialization.data(withJSONObject: legacy).write(to: json)
         let v2 = try Project.read(copy)
-        precondition(v2.tracks[0].output.samples == audio.samples && v2.tracks[0].region == lane.region)
+        precondition(v2.tracks[0].output.samples == audio.samples && v2.tracks[0].region == v3.tracks[0].region)
         legacy["version"] = 1
         for i in layers.indices { layers[i]["region"] = nil }
         legacy["layers"] = layers
