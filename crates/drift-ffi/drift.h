@@ -1,0 +1,25 @@
+#ifndef DRIFT_H
+#define DRIFT_H
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef struct DriftHost DriftHost;
+typedef struct DriftTake DriftTake;
+typedef struct {
+    float gain, pan, speed, distance, min_wait, max_wait, wind;
+    uint32_t mode, mute, solo, seed;
+} DriftParams;
+
+// Host calls are serialised on the main thread. Error buffer is 512 bytes.
+DriftHost *drift_open(char *error);
+void drift_close(DriftHost *);
+bool drift_play(DriftHost *, bool);
+bool drift_mix(DriftHost *, float monitor, float wind);
+bool drift_edit(DriftHost *, uint32_t lane, DriftParams);
+bool drift_load(DriftHost *, uint32_t lane, DriftParams, const float *interleaved, uint32_t frames);
+bool drift_demo(uint32_t voice, float *interleaved, uint32_t frames);
+bool drift_poll(DriftHost *, uint64_t *elapsed, uint64_t *history, float *peak, uint64_t *positions8);
+// A take retains its own history reference. Consume exactly once off the main thread.
+DriftTake *drift_capture(DriftHost *, uint32_t seconds, uint32_t *frames);
+bool drift_read(DriftTake *, float *left, float *right, uint32_t frames);
+#endif

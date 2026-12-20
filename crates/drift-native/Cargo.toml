@@ -1,0 +1,9 @@
+[package]
+name = "drift-native"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+drift-engine = { path = "../drift-engine" }
+cpal = "0.18"
+rtrb = "0.4"

@@ -1,0 +1,30 @@
+name: PulsarDrift
+options:
+  deploymentTarget:
+    macOS: "14.0"
+targets:
+  PulsarDrift:
+    type: application
+    platform: macOS
+    sources: [Drift]
+    settings:
+      base:
+        PRODUCT_NAME: Pulsar Drift
+        PRODUCT_BUNDLE_IDENTIFIER: com.sunkisland.PulsarDrift
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Info.plist
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.music
+        SWIFT_VERSION: "5.0"
+        ARCHS: arm64
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        CODE_SIGN_IDENTITY: "-"
+        SWIFT_OBJC_BRIDGING_HEADER: ../crates/drift-ffi/drift.h
+        OTHER_LDFLAGS: ['$(inherited)', '$(SRCROOT)/../target/release/libdrift_ffi.a', -framework, CoreAudio, -framework, AudioToolbox, -framework, CoreFoundation]
+    preBuildScripts:
+      - name: Build Rust audio engine
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cd "$SRCROOT/.."
+          cargo build --locked --release -p drift-ffi

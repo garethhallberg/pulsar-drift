@@ -1,0 +1,279 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct Track: Identifiable {
+    let id: Int
+    var clip: Clip
+    var p: DriftParams
+    static func initial(_ i: Int, _ clip: Clip, demo: Bool = false) -> Track {
+        var params = DriftParams(gain: 0.55, pan: 0, speed: 1, distance: 0, min_wait: 8, max_wait: 22,
+                                 wind: 0, mode: 0, mute: 0, solo: 0, seed: UInt32(71+i))
+        if demo {
+            params.pan = [-0.38, -0.08, 0.48, 0.15][i]
+            params.gain = [0.30, 0.69, 0.57, 0.64][i]
+            params.wind = [0.6,0,1,0][i]
+            params.distance = [0, 0.16, 0.10, 0.30][i]
+            params.mode = i == 3 ? 1 : 0
+        }
+        return Track(id: i, clip: clip, p: params)
+    }
+}
+
+final class Session: ObservableObject {
+    @Published var tracks = [Track]()
+    @Published var selected = 0
+    @Published var playing = false
+    @Published var busy = false
+    @Published var saving = false
+    @Published var volume: Float = 0.5 { didSet { mix(); dirty = true } }
+    @Published var wind: Float = 0.5 { didSet { mix(); dirty = true } }
+    @Published var elapsed: UInt64 = 0
+    @Published var history: UInt64 = 0
+    @Published var peak: Float = 0
+    @Published var positions = [UInt64](repeating: 0, count: 8)
+    @Published var takes = [URL]()
+    @Published var error: String?
+    @Published var projectURL: URL?
+    @Published var dirty = false
+    @Published var projectTask: String?
+    @Published var projectTakes = [URL]()
+    var locked: Bool { busy || saving || projectTask != nil }
+    private var pendingURL: URL?
+    private var host: OpaquePointer?
+    private var timer: Timer?
+    let folder = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask)[0].appendingPathComponent("Pulsar Drift/Takes")
+    var ready: Bool { host != nil }
+    var title: String { projectURL?.deletingPathExtension().lastPathComponent ?? defaultTitle }
+    private var defaultTitle: String { tracks.isEmpty ? "New soundscape" : tracks.allSatisfy { $0.clip.url == nil } ? "Humber at dusk" : "Field session" }
+
+    init() {
+        refresh()
+        connect()
+        demo(startup: true)
+    }
+    deinit { timer?.invalidate(); drift_close(host) }
+
+    func connect() {
+        timer?.invalidate()
+        drift_close(host)
+        playing = false
+        history = 0
+        elapsed = 0
+        var message = [CChar](repeating: 0, count: 512)
+        host = drift_open(&message)
+        guard host != nil else { error = String(cString: message); return }
+        mix()
+        for track in tracks { _ = load(track) }
+        let t = Timer(timeInterval: 1/24, repeats: true) { [weak self] _ in self?.poll() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+    private func poll() {
+        var e: UInt64 = 0, h: UInt64 = 0, pk: Float = 0
+        var pos = positions
+        guard drift_poll(host, &e, &h, &pk, &pos) else {
+            timer?.invalidate()
+            error = "Audio output disconnected. Capture any remaining history before reconnecting."
+            playing = false
+            return
+        }
+        if h != history { history = h }
+        if e != elapsed { elapsed = e }
+        if peak != pk { peak = pk }
+        if pos != positions { positions = pos }
+    }
+    @discardableResult func check(_ ok: Bool) -> Bool {
+        if !ok { error = "The audio engine couldn’t accept this change. Try again or reconnect audio." }
+        return ok
+    }
+    func toggle() {
+        if check(drift_play(host, !playing)) { playing.toggle() }
+    }
+    private func mix() { if ready { check(drift_mix(host,volume,wind)) } }
+    func edit(_ id: Int, _ change: (inout DriftParams) -> Void) {
+        guard let index = tracks.firstIndex(where: {$0.id == id}) else { return }
+        var p = tracks[index].p
+        change(&p)
+        if !ready || check(drift_edit(host,UInt32(id),p)) { tracks[index].p = p; dirty = true }
+    }
+    private func load(_ track: Track) -> Bool {
+        !ready || check(drift_load(host,UInt32(track.id),track.p,track.clip.samples,UInt32(track.clip.count)))
+    }
+    func remove(_ id: Int) {
+        if !ready || check(drift_load(host,UInt32(id),DriftParams(),nil,0)) {
+            dirty = true
+            tracks.removeAll { $0.id == id }
+            if selected == id { selected = tracks.first?.id ?? 0 }
+            if tracks.isEmpty && playing { toggle() }
+        }
+    }
+    func demo(startup: Bool = false) {
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let scene = (0..<4).map { Track.initial($0, Clip.demo($0), demo: true) }
+            DispatchQueue.main.async {
+                self.tracks = scene.filter { self.load($0) }
+                self.selected = 0
+                if !startup { self.dirty = true }
+                self.busy = false
+                if let url = self.pendingURL {
+                    self.pendingURL = nil
+                    self.open(url)
+                }
+            }
+        }
+    }
+    func add(_ urls: [URL]) {
+        guard !busy, !urls.isEmpty else { return }
+        let slots = (0..<8).filter { i in !tracks.contains { $0.id == i } }
+        guard urls.count <= slots.count else { error = "Only \(slots.count) of eight layers are free. Remove a layer first."; return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let additions = try zip(slots, urls).map { Track.initial($0.0, try Clip.read($0.1)) }
+                DispatchQueue.main.async {
+                    for t in additions where self.load(t) { self.tracks.append(t); self.selected = t.id; self.dirty = true }
+                    self.busy = false
+                }
+            } catch { DispatchQueue.main.async { self.error = error.localizedDescription; self.busy = false } }
+        }
+    }
+    func choose() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK { add(panel.urls) }
+    }
+    func capture(_ seconds: Int) {
+        guard !saving, let host, let job = Capture(host,seconds: seconds) else { return }
+        saving = true
+        let destination = folder
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let url = try job.save(in: destination)
+                DispatchQueue.main.async { self.takes.insert(url, at: 0); self.projectTakes.insert(url, at: 0); self.dirty = true; self.saving = false }
+            } catch { DispatchQueue.main.async { self.error = error.localizedDescription; self.saving = false } }
+        }
+    }
+    var displayedTakes: [URL] {
+        let names = Set(projectTakes.map(\.lastPathComponent))
+        return projectTakes + takes.filter { !names.contains($0.lastPathComponent) }
+    }
+
+    private func install(_ scene: Project, url: URL?) {
+        tracks = scene.tracks
+        selected = scene.selected
+        projectTakes = scene.takes
+        projectURL = url
+        volume = scene.monitor
+        wind = scene.wind
+        positions = Array(repeating: 0, count: 8)
+        peak = 0
+        connect()
+        dirty = false
+    }
+
+    func newProject() {
+        guard !locked else { return }
+        confirmChanges { proceed in
+            if proceed { self.install(Project(), url: nil) }
+        }
+    }
+
+    func chooseProject() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.driftProject]
+        panel.treatsFilePackagesAsDirectories = false
+        if panel.runModal() == .OK, let url = panel.url { open(url) }
+    }
+
+    func open(_ url: URL) {
+        if busy && tracks.isEmpty && projectURL == nil { pendingURL = url; return }
+        guard !locked else { error = "Please finish the current operation before opening a project."; return }
+        confirmChanges { proceed in
+            guard proceed else { return }
+            self.projectTask = "Opening project…"
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = Result { try Project.read(url) }
+                DispatchQueue.main.async {
+                    self.projectTask = nil
+                    switch result {
+                    case .success(let scene):
+                        self.install(scene, url: url)
+                    case .failure(let failure):
+                        self.error = "Couldn’t open " + url.lastPathComponent + ". " + failure.localizedDescription
+                    }
+                }
+            }
+        }
+    }
+
+    func confirmChanges(_ completion: @escaping (Bool) -> Void) {
+        guard dirty else { completion(true); return }
+        let alert = NSAlert()
+        alert.messageText = "Save changes to “" + title + "”?"
+        alert.informativeText = "Unsaved scene changes will be lost. Captured WAVs remain in Music."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Don’t Save")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: save(completion: completion)
+        case .alertThirdButtonReturn: completion(true)
+        default: completion(false)
+        }
+    }
+
+    func save(asCopy: Bool = false, completion: @escaping (Bool) -> Void = { _ in }) {
+        guard !locked else { completion(false); return }
+        let url: URL
+        if let current = projectURL, !asCopy {
+            url = current
+        } else {
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.driftProject]
+            panel.nameFieldStringValue = title + (asCopy && projectURL != nil ? " copy" : "") + ".drift"
+            panel.canCreateDirectories = true
+            guard panel.runModal() == .OK, let chosen = panel.url else { completion(false); return }
+            url = chosen
+        }
+        projectTask = "Saving project…"
+        let scene = Project(tracks: tracks, selected: selected, wind: wind, monitor: volume, takes: projectTakes)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try scene.write(to: url) }
+            DispatchQueue.main.async {
+                self.projectTask = nil
+                switch result {
+                case .success(let stored):
+                    self.tracks = stored.tracks
+                    self.projectTakes = stored.takes
+                    self.projectURL = url
+                    self.dirty = false
+                    completion(true)
+                case .failure(let failure):
+                    self.error = "Couldn’t save " + url.lastPathComponent + ". " + failure.localizedDescription
+                    completion(false)
+                }
+            }
+        }
+    }
+
+    private func refresh() {
+        let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey], options: [.skipsHiddenFiles])) ?? []
+        func date(_ url: URL) -> Date { (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast }
+        takes = urls.filter { $0.pathExtension == "wav" }.sorted { date($0) > date($1) }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var session: Session?
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let s = session else { return .terminateNow }
+        if s.locked { NSSound.beep(); return .terminateCancel }
+        guard s.dirty else { return .terminateNow }
+        DispatchQueue.main.async {
+            s.confirmChanges { proceed in sender.reply(toApplicationShouldTerminate: proceed) }
+        }
+        return .terminateLater
+    }
+}

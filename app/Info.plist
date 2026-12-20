@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIconFile</key><string>Drift.icns</string>
+<key>CFBundleShortVersionString</key><string>0.2</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleDocumentTypes</key><array><dict>
+    <key>CFBundleTypeName</key><string>Pulsar Drift Project</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSTypeIsPackage</key><true/>
+    <key>LSItemContentTypes</key><array><string>com.sunkisland.pulsardrift.project</string></array>
+</dict></array>
+<key>UTExportedTypeDeclarations</key><array><dict>
+    <key>UTTypeIdentifier</key><string>com.sunkisland.pulsardrift.project</string>
+    <key>UTTypeDescription</key><string>Pulsar Drift Project</string>
+    <key>UTTypeConformsTo</key><array><string>com.apple.package</string></array>
+    <key>UTTypeTagSpecification</key><dict>
+        <key>public.filename-extension</key><array><string>drift</string></array>
+    </dict>
+</dict></array>
+</dict></plist>
