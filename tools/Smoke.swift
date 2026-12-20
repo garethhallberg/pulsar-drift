@@ -85,6 +85,26 @@ struct Smoke {
             precondition(abs(preview.samples[i*2+1]-0.0625) < 0.0001)
         }
         print("Isolated loop preview passed.")
+        let dry = Clip(name: "Test", samples: samples)
+        let changes = Repairs(edits: [Repair(8000..<32000, edgeMS: 5, db: -12)])
+        let wet = try changes.render(dry)!
+        let pair = Track(id: 0, clip: dry, p: test, repairs: changes, rendered: wet)
+        let ratio = pair.matchingRatio(12000..<24000)
+        precondition(abs(ratio - 3.98107) < 0.001)
+        precondition(drift_load_pair(host, 0, test, wet.samples, samples, 48000))
+        precondition(drift_preview(host, 0, r))
+        for (processed,original) in [(Float(1),Float(0)),(0,1/ratio),(0,1),(-1,1)] {
+            precondition(drift_compare(host, processed, original))
+            Thread.sleep(forTimeInterval: 0.3)
+            guard let sample = Capture(host,seconds: 1) else { throw DriftError("Missing comparison") }
+            let result = try Clip.read(sample.save(in: folder))
+            let expected = 0.125 * (original + processed / ratio)
+            for i in (result.count-512)..<result.count {
+                precondition(abs(result.samples[i*2]-expected) < 0.0001)
+            }
+        }
+        precondition(drift_play(host, false))
+        print("Processed, matched original, dry and difference monitoring passed.")
         print("Core Audio, stop, capture, 24-bit stereo WAV and reimport passed for \(clip.count) frames.")
     }
 }

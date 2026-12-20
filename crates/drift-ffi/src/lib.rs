@@ -53,6 +53,17 @@ unsafe extern "C" fn drift_load(
     data: *const Frame,
     n: u32,
 ) -> bool {
+    drift_load_pair(h, i, p, data, ptr::null(), n)
+}
+#[no_mangle]
+unsafe extern "C" fn drift_load_pair(
+    h: Option<&mut Host>,
+    i: u32,
+    p: Params,
+    data: *const Frame,
+    dry: *const Frame,
+    n: u32,
+) -> bool {
     if i as usize >= LANES
         || !p.valid()
         || !p.region.valid(n as usize)
@@ -66,7 +77,12 @@ unsafe extern "C" fn drift_load(
     } else {
         slice::from_raw_parts(data, n as usize).to_vec()
     };
-    h.is_some_and(|h| h.send(Command::Load(i as usize, audio, p)))
+    let original = if dry.is_null() {
+        vec![]
+    } else {
+        slice::from_raw_parts(dry, n as usize).to_vec()
+    };
+    h.is_some_and(|h| h.send(Command::Load(i as usize, audio, original, p)))
 }
 #[no_mangle]
 unsafe extern "C" fn drift_demo(i: u32, data: *mut Frame, n: u32) -> bool {
@@ -129,4 +145,63 @@ unsafe extern "C" fn drift_read(t: *mut Take, left: *mut f32, right: *mut f32, n
         *right.add(i) = x[1]
     }
     true
+}
+
+#[no_mangle]
+unsafe extern "C" fn drift_repair(
+    src: *const Frame,
+    out: *mut Frame,
+    n: u32,
+    edits: *const drift_engine::repair::Edit,
+    count: u32,
+    hp: f32,
+    notch: f32,
+) -> bool {
+    if src.is_null()
+        || out.is_null()
+        || !(8..=RATE * 600).contains(&(n as usize))
+        || (count != 0 && edits.is_null())
+    {
+        return false;
+    }
+    let edits = if count == 0 {
+        &[]
+    } else {
+        slice::from_raw_parts(edits, count as usize)
+    };
+    drift_engine::repair::render(
+        slice::from_raw_parts(src, n as usize),
+        slice::from_raw_parts_mut(out, n as usize),
+        edits,
+        hp,
+        notch,
+    )
+}
+
+// Attenuate only the louder side for RMS matching. Silence has no match.
+#[no_mangle]
+unsafe extern "C" fn drift_match(dry: *const Frame, wet: *const Frame, n: u32) -> f32 {
+    if dry.is_null() || wet.is_null() || n as usize > RATE * 600 {
+        return 1.;
+    }
+    let energy = |p: *const Frame| {
+        slice::from_raw_parts(p, n as usize)
+            .iter()
+            .flatten()
+            .map(|&x| (x as f64).powi(2))
+            .sum::<f64>()
+    };
+    let a = energy(dry);
+    let b = energy(wet);
+    if a < 1e-12 || b < 1e-12 {
+        1.
+    } else {
+        (a / b).sqrt() as f32
+    }
+}
+#[no_mangle]
+extern "C" fn drift_compare(h: Option<&mut Host>, wet: f32, dry: f32) -> bool {
+    (-1.0..=1.).contains(&wet)
+        && (0.0..=1.).contains(&dry)
+        && h.is_some_and(|h| h.send(Command::Compare([wet, dry])))
 }

@@ -44,6 +44,7 @@ private struct Layer: Codable {
     let name, media: String
     let frames: Int
     let region: Region?
+    let repairs: Repairs?
     let gain, pan, speed, distance, minWait, maxWait, wind: Float
     let mode, mute, solo, seed: UInt32
 
@@ -53,6 +54,7 @@ private struct Layer: Codable {
         self.media = media
         frames = t.clip.count
         region = t.region
+        repairs = t.repairs.isEmpty ? nil : t.repairs
         let p = t.p
         gain = p.gain
         pan = p.pan
@@ -113,7 +115,7 @@ struct Project {
         let manifest = try file("Project.json", in: url)
         let data = try Data(contentsOf: manifest)
         let m = try JSONDecoder().decode(Manifest.self, from: data)
-        guard (1...2).contains(m.version) else { throw DriftError("Unsupported Drift project version \(m.version).") }
+        guard (1...3).contains(m.version) else { throw DriftError("Unsupported Drift project version \(m.version).") }
         guard m.layers.count <= 8, Set(m.layers.map(\.id)).count == m.layers.count,
               (0...1).contains(m.wind), (0...1).contains(m.monitor),
               m.layers.isEmpty || m.layers.contains(where: { $0.id == m.selected }),
@@ -134,7 +136,8 @@ struct Project {
                 clip = try Clip.read(media, name: layer.name)
                 guard clip.count == layer.frames else { throw DriftError("Unexpected length for \(layer.name).") }
             }
-            return Track(id: layer.id, clip: clip, p: p)
+            let settings = layer.repairs ?? Repairs()
+            return Track(id: layer.id, clip: clip, p: p, repairs: settings, rendered: try settings.render(clip))
         }
         let takes = try m.takes.map { try file($0, in: url) }
         return Project(tracks: tracks, selected: m.selected, wind: m.wind, monitor: m.monitor, takes: takes)
@@ -164,7 +167,7 @@ struct Project {
             try fm.copyItem(at: take, to: staging.appendingPathComponent(name))
             return name
         }
-        let m = Manifest(version: 2, layers: layers, selected: selected, wind: wind, monitor: monitor, takes: names)
+        let m = Manifest(version: 3, layers: layers, selected: selected, wind: wind, monitor: monitor, takes: names)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(m).write(to: staging.appendingPathComponent("Project.json"))

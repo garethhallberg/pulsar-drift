@@ -12,6 +12,8 @@ struct Waveform: View {
     @State private var offset = 0
     @State private var span: Int
     @State private var anchor: Int?
+    @State private var repairTab = true
+    @State private var donor: Range<Int>?
     @State private var fadeDraft: Region?
 
     init(s: Session, track: Track) {
@@ -30,7 +32,29 @@ struct Waveform: View {
         offset = max(0, min(n-span, center-span/2))
     }
     var body: some View {
-        VStack(spacing: 14) {
+        HStack(spacing: 0) {
+            editor
+            Divider()
+            VStack(spacing: 0) {
+                Picker("Inspector", selection: $repairTab) {
+                    Text("Repair").tag(true)
+                    Text("Mix").tag(false)
+                }.labelsHidden().pickerStyle(.segmented).padding([.horizontal,.top], 14)
+                ScrollView {
+                    if repairTab {
+                        RepairPanel(s: s, track: track, selection: $selection, donor: $donor)
+                            .padding(14)
+                    } else {
+                        Inspector(s: s, track: track).padding(14).disabled(s.audition != nil)
+                    }
+                }
+            }.frame(width: 272).background(slate.opacity(0.6))
+        }
+        .onAppear { s.listen = .processed }
+    }
+
+    var editor: some View {
+        VStack(spacing: 12) {
             HStack {
                 Button { s.editingWave = false } label: { Label("Layers", systemImage: "chevron.left") }
                     .disabled(s.audition != nil)
@@ -40,7 +64,7 @@ struct Waveform: View {
                     .help("Undo waveform edit").disabled(!s.canUndo)
                 Button { s.redoRegion() } label: { Image(systemName: "arrow.uturn.forward") }
                     .help("Redo waveform edit").disabled(!s.canRedo)
-                Button("Reset") { s.apply(Region(0,n)) }.disabled(blocked || track.region == Region(0,n))
+                Button("Reset trim") { s.apply(Region(0,n)) }.help("Reset trim, fades and reverse. Keep repairs.").disabled(blocked || track.region == Region(0,n))
             }
             HStack {
                 Text("Source").foregroundStyle(.secondary)
@@ -95,6 +119,11 @@ struct Waveform: View {
                 .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(18)
+        .onChange(of: selection) { _, range in
+            if range.upperBound <= offset || range.lowerBound >= offset+span {
+                zoom(max(span,range.count), center: range.lowerBound+range.count/2)
+            }
+        }
         .onChange(of: track.region) { old, new in
             if old.start != new.start || old.end != new.end {
                 selection = new.start..<new.end
@@ -128,8 +157,19 @@ struct Waveform: View {
             let right = CGFloat(selection.upperBound-offset)*k
             let playing = s.audition ?? region
             ZStack(alignment: .topLeading) {
-                StereoTrace(clip: track.clip, offset: offset, span: span, region: region, tint: tint)
+                StereoTrace(clip: track.output, offset: offset, span: span, region: region, tint: tint)
                     .equatable()
+                    .id(track.repairs)
+                ForEach(track.repairs.edits.indices, id: \.self) { i in
+                    let op = track.repairs.edits[i]
+                    Rectangle().fill(op.donor == nil ? Color.orange : Color.cyan)
+                        .frame(width: max(2, CGFloat(op.end-op.start)*k), height: 4)
+                        .offset(x: CGFloat(op.start-offset)*k, y: geo.size.height-4)
+                }
+                if let donor {
+                    Rectangle().stroke(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: [5,3]))
+                        .frame(width: CGFloat(donor.count)*k).offset(x: CGFloat(donor.lowerBound-offset)*k)
+                }
                 Rectangle().fill(tint.opacity(0.13)).frame(width: right-left).offset(x: left)
                 ForEach([left,right], id: \.self) { edge in
                     Rectangle().fill(tint).frame(width: 2).offset(x: edge-1)
@@ -205,5 +245,145 @@ private struct StereoTrace: View, Equatable {
             context.fill(fades, with: .color(.black.opacity(0.45)))
             context.stroke(fades, with: .color(.orange), lineWidth: 1.5)
         }.background(.black.opacity(0.4))
+    }
+}
+
+private struct RepairPanel: View {
+    @ObservedObject var s: Session
+    let track: Track
+    @Binding var selection: Range<Int>
+    @Binding var donor: Range<Int>?
+    @State private var gain = -12.0
+    @State private var edge = 20.0
+    @State private var highPass = 80.0
+    @State private var notch = 50
+    @State private var removeRumble = false
+    @State private var removeHum = false
+
+    var settings: Repairs { track.repairs }
+    var filters: Repairs {
+        var next = settings
+        next.highPass = removeRumble ? Float(highPass) : 0
+        next.notch = removeHum ? Float(notch) : 0
+        return next
+    }
+    func syncFilters() {
+        removeRumble = settings.highPass > 0
+        removeHum = settings.notch > 0
+        highPass = removeRumble ? Double(settings.highPass) : 80
+        notch = removeHum ? Int(settings.notch) : 50
+    }
+    func append(_ edit: Repair) {
+        var next = settings
+        next.edits.append(edit)
+        s.repair(next)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            if !settings.isEmpty {
+                compare
+                Divider()
+            }
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Whole layer").font(.headline)
+                Toggle("High-pass", isOn: $removeRumble)
+                HStack {
+                    Slider(value: $highPass, in: 20...300, step: 1).accessibilityLabel("High-pass cutoff")
+                    Text("\(Int(highPass)) Hz").monospacedDigit()
+                }.disabled(!removeRumble)
+                Toggle("Hum notch", isOn: $removeHum)
+                HStack {
+                    Stepper("\(notch) Hz", value: $notch, in: 40...400)
+                    Button("50") { notch = 50 }
+                    Button("60") { notch = 60 }
+                }.disabled(!removeHum)
+                Button("Apply filters") { s.repair(filters) }.disabled(filters == settings)
+                Divider()
+                selectionTools
+                if !settings.isEmpty {
+                    Divider()
+                    editList
+                }
+            }.disabled(s.playing || s.locked)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear { syncFilters() }
+        .onChange(of: settings) { _,_ in syncFilters() }
+    }
+
+    var compare: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Loop audition").font(.headline)
+            Picker("Listen to", selection: Binding(get: { s.listen }, set: { s.compare($0, matched: s.levelMatch) })) {
+                ForEach(Listen.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+            }.labelsHidden().pickerStyle(.segmented).controlSize(.small)
+            Toggle("Match levels", isOn: Binding(get: { s.levelMatch }, set: { s.compare(s.listen, matched: $0) }))
+                .disabled(s.listen == .difference)
+            Text(s.listen == .difference ? "Original minus processed, including patches." : "Loop a selection to compare. Scene playback always uses the repairs.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.disabled(s.playing && s.audition == nil)
+    }
+
+    var selectionTools: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Selection").font(.headline)
+                Spacer()
+                Text(seconds(selection.count)).monospacedDigit()
+            }
+            HStack {
+                Text("Edges")
+                Slider(value: $edge, in: 1...250, step: 1).accessibilityLabel("Edge fade duration")
+                Text("\(Int(edge)) ms").monospacedDigit()
+            }
+            HStack {
+                Slider(value: $gain, in: -60 ... -1, step: 1).accessibilityLabel("Selection attenuation")
+                Text("\(Int(gain)) dB").monospacedDigit()
+            }
+            Button("Reduce gain") { append(Repair(selection, edgeMS: Int(edge), db: Float(gain))) }
+            Divider()
+            Text("Replacement patch").font(.headline)
+            Text("Mark a clean stretch first. Then select the interruption to replace.")
+                .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Mark clean audio") { donor = selection }
+                if donor != nil { Button("Clear") { donor = nil } }
+            }
+            if let donor {
+                let enough = donor.count >= selection.count
+                let separate = !donor.overlaps(selection)
+                Text("Source at \(seconds(donor.lowerBound)) · \(seconds(donor.count))").foregroundStyle(.yellow)
+                if !separate || !enough {
+                    Text(!separate ? "Select a separate target." : "Choose a longer clean stretch.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Button("Patch selection") {
+                    append(Repair(selection, edgeMS: Int(edge), donor: donor.lowerBound))
+                }.disabled(!enough || !separate)
+            }
+        }
+    }
+
+    var editList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(settings.edits.indices, id: \.self) { i in
+                let op = settings.edits[i]
+                HStack {
+                    Button {
+                        selection = op.start..<op.end
+                    } label: {
+                        Text((op.donor == nil ? "\(Int(op.db)) dB" : "Patch") + " at " + seconds(op.start))
+                    }.buttonStyle(.plain).foregroundStyle(op.donor == nil ? Color.orange : Color.cyan)
+                    Spacer()
+                    Button {
+                        var next = settings
+                        next.edits.remove(at: i)
+                        s.repair(next)
+                    } label: { Image(systemName: "xmark") }.help("Remove this repair")
+                }
+            }
+            Button("Clear all repairs") { s.repair(Repairs()) }
+        }
     }
 }

@@ -25,4 +25,10 @@ bool drift_poll(DriftHost *, uint64_t *elapsed, uint64_t *history, float *peak, 
 // A take retains its own history reference. Consume exactly once off the main thread.
 DriftTake *drift_capture(DriftHost *, uint32_t seconds, uint32_t *frames);
 bool drift_read(DriftTake *, float *left, float *right, uint32_t frames);
+// Offline render. Input and output are separate interleaved stereo buffers.
+typedef struct { uint32_t start, end, fade, donor; float db; } DriftRepair;
+bool drift_repair(const float *src, float *out, uint32_t frames, const DriftRepair *edits, uint32_t count, float hp, float notch);
+bool drift_load_pair(DriftHost *, uint32_t lane, DriftParams, const float *wet, const float *dry, uint32_t frames);
+float drift_match(const float *dry, const float *wet, uint32_t frames);
+bool drift_compare(DriftHost *, float wet, float dry);
 #endif

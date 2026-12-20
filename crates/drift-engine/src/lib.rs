@@ -1,3 +1,4 @@
+pub mod repair;
 use pulsar_dsp::smooth::Smoothed;
 
 pub const RATE: usize = 48000;
@@ -81,6 +82,9 @@ fn random(seed: &mut u32) -> f32 {
 }
 pub struct Lane {
     pub audio: Vec<Frame>,
+    pub original: Vec<Frame>,
+    blend: [Smoothed; 2],
+    weights: Frame,
     pub params: Params,
     pub pos: f64,
     pub wait: usize,
@@ -97,6 +101,9 @@ impl Default for Lane {
         smooth.prepare(RATE as f32, 0.006);
         Self {
             audio: vec![],
+            original: vec![],
+            blend: [smooth; 2],
+            weights: [1., 0.],
             params: Params::default(),
             pos: 0.,
             wait: 0,
@@ -110,7 +117,16 @@ impl Default for Lane {
     }
 }
 impl Lane {
+    fn compare(&mut self, weights: Frame) {
+        for (g, w) in self.blend.iter_mut().zip(weights) {
+            g.set(w);
+        }
+    }
     pub fn rewind(&mut self) {
+        self.weights = [1., 0.];
+        for (g, w) in self.blend.iter_mut().zip(self.weights) {
+            g.reset(w);
+        }
         self.pos = 0.;
         self.wait = 0;
         self.seed = self.params.seed;
@@ -145,7 +161,13 @@ impl Lane {
         let n = self.length();
         let at = |i: usize| {
             let source = if r.reverse != 0 { n - 1 - i } else { i };
-            self.audio[r.start as usize + source][c]
+            let index = r.start as usize + source;
+            let wet = self.audio[index][c];
+            if self.original.is_empty() {
+                wet
+            } else {
+                wet * self.weights[0] + self.original[index][c] * self.weights[1]
+            }
         };
         let i = t as usize;
         let x = at(i);
@@ -165,6 +187,9 @@ impl Lane {
         if self.wait > 0 {
             self.wait -= 1;
             return;
+        }
+        if !self.original.is_empty() {
+            self.weights = [self.blend[0].tick(), self.blend[1].tick()];
         }
         let n = self.length() as f64;
         let fade = 2400f64.min(n / 4.);
@@ -215,6 +240,11 @@ impl Default for Mixer {
     }
 }
 impl Mixer {
+    pub fn compare(&mut self, weights: Frame) {
+        if let Some((i, _)) = self.preview {
+            self.lanes[i].compare(weights);
+        }
+    }
     pub fn stop_preview(&mut self) {
         if let Some((id, saved)) = self.preview.take() {
             self.lanes[id].params = saved;
@@ -358,6 +388,34 @@ mod tests {
         assert_eq!(m.lanes[1].params.region, r);
         assert_eq!(m.lanes[1].params.mute, 1);
         assert_eq!(m.lanes[1].params.mode, 2);
+    }
+    #[test]
+    fn compare_only_affects_preview() {
+        let mut m = Mixer::default();
+        m.lanes[0].audio = vec![[0.25, -0.25]; 48000];
+        m.lanes[0].original = vec![[0.75, -0.75]; 48000];
+        m.preview(
+            0,
+            Region {
+                end: 48000,
+                ..Default::default()
+            },
+        );
+        m.prepare();
+        for (weights, expected) in [([0., 1.], 0.75), ([-1., 1.], 0.5), ([1., 0.], 0.25)] {
+            m.compare(weights);
+            for _ in 0..6000 {
+                m.tick();
+            }
+            assert!((m.tick()[0] - expected).abs() < 0.0001);
+        }
+        m.compare([0., 1.]);
+        m.stop_preview();
+        m.prepare();
+        for _ in 0..6000 {
+            m.tick();
+        }
+        assert!((m.tick()[0] - 0.25).abs() < 0.0001);
     }
     #[test]
     fn seeded_replay_and_solo() {

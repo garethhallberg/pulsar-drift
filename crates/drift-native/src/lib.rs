@@ -44,7 +44,8 @@ impl History {
     }
 }
 pub enum Command {
-    Load(usize, Vec<Frame>, Params),
+    Load(usize, Vec<Frame>, Vec<Frame>, Params),
+    Compare(Frame),
     Set(usize, Params),
     Play(bool),
     Preview(usize, drift_engine::Region),
@@ -71,7 +72,7 @@ impl Default for Status {
 struct Player {
     mixer: Mixer,
     commands: Consumer<Command>,
-    retired: Producer<Vec<Frame>>,
+    retired: Producer<(Vec<Frame>, Vec<Frame>)>,
     status: Arc<Status>,
     playing: bool,
     volume: f32,
@@ -92,14 +93,19 @@ impl Player {
             }
             let Ok(cmd) = self.commands.pop() else { break };
             match cmd {
-                Command::Load(i, a, p) => {
+                Command::Compare(weights) => self.mixer.compare(weights),
+                Command::Load(i, a, original, p) => {
+                    self.mixer.stop_preview();
                     let lane = &mut self.mixer.lanes[i];
-                    if !p.region.valid(a.len()) {
-                        let _ = self.retired.push(a);
+                    if !p.region.valid(a.len())
+                        || (!original.is_empty() && original.len() != a.len())
+                    {
+                        let _ = self.retired.push((a, original));
                         continue;
                     }
                     let old = std::mem::replace(&mut lane.audio, a);
-                    let _ = self.retired.push(old);
+                    let dry = std::mem::replace(&mut lane.original, original);
+                    let _ = self.retired.push((old, dry));
                     lane.params = p;
                     lane.rewind()
                 }
@@ -177,7 +183,7 @@ pub struct Host {
     _stream: cpal::Stream,
     pub status: Arc<Status>,
     tx: Producer<Command>,
-    retired: Consumer<Vec<Frame>>,
+    retired: Consumer<(Vec<Frame>, Vec<Frame>)>,
 }
 impl Host {
     pub fn open() -> Result<Self, String> {

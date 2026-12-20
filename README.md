@@ -24,9 +24,19 @@ Open the waveform button on a layer or choose **Edit waveform** in its inspector
 - Stop scene playback and click **Loop selection** to hear the selected layer in isolation. This temporarily bypasses mute, solo and event waits. The audition goes through the master capture buffer. Stop the loop to restore scene playback settings.
 - **Trim** sets the layer’s playback boundaries. Reverse and the fade sliders affect the playback region. Reverse swaps the playback direction while keeping the original timeline. Fades follow the playback direction.
 - **New layer** copies the selection into an independent loop with the same source and mix controls. The original layer stays in the mix.
-- Use ⌘Z and ⇧⌘Z for the selected layer’s waveform edits. Reset restores the entire source without fades or reverse. Undo history is per session. Save stores the edits without modifying the recording.
+- Use ⌘Z and ⇧⌘Z for the selected layer’s waveform edits. Reset trim restores the entire source without fades or reverse. Undo history is per session. Save stores the edits without modifying the recording.
 
-Version 0.3 opens 0.2 projects. Saving writes version 2 of the project format. Use Save As to keep a copy for older builds.
+## Repair
+
+Open **Edit waveform → Repair** and stop playback before applying changes. The waveform shows the processed signal in original source time.
+
+- For wind rumble, enable **High-pass**, set the cutoff from 20 to 300 Hz and choose **Apply filters**. For mains hum, enable **Hum notch** and choose 50 or 60 Hz, or tune it from 40 to 400 Hz. Both filters act on the whole layer.
+- For a short intrusion, select the affected audio and choose **Reduce gain**. Edges control the duration of the smooth transition at each end, capped at half the selection length.
+- For a replacement, select clean background and click **Mark clean audio**. Drag a separate selection around the interruption and click **Patch selection**. Drift uses the required length from the beginning of the marked source. Include a little clean audio on either side of the interruption for the fades.
+- **Loop selection** lets you compare Original, Processed and Difference without restarting playback. Match levels attenuates the louder side using stereo RMS over the selection. Difference plays original minus processed without level matching. A patch contributes both removed and replacement sounds. Captures include the audition just as heard before monitor volume.
+- Orange marks show gain edits and cyan marks show patches. Select an edit in the list to return to it. Remove individual edits, undo and redo, or clear all repairs. Edits run in list order, drawing patch material from the untreated source. Filters run last. The original file stays untouched.
+
+Version 0.4 opens 0.2 and 0.3 projects. Saving writes version 3 of the project format. Use Save As to keep a copy for older builds.
 
 ## Projects
 
@@ -36,11 +46,11 @@ Each .drift package contains a versioned JSON manifest, copies of the original r
 
 The takes list also shows the Mac’s local WAV library. A folder symbol marks project takes. Other local recordings only travel with the project if used in a layer. WAVs in Music remain available after discarding a scene. Use File → Reconnect Audio after changing output devices.
 
-Split, repair, extension and AI are future work.
+Split, extension and AI are future work.
 
 ## Checks
 
-- `cargo test --locked --release` tests the mixer and rolling history without a device.
+- `cargo test --locked --release` tests repairs, the mixer and rolling history without a device.
 - `tools/test-project.sh` checks standalone packages, original recordings, saves, moves and failure recovery in a temporary folder.
 - `tools/smoke.sh` runs a muted Core Audio session through the Swift bridge, captures after stop, verifies the WAV and imports it again. It needs a stereo output device.
 - Format Drift sources with `rustfmt --edition 2021 crates/*/src/lib.rs`.

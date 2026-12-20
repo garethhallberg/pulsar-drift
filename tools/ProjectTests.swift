@@ -36,6 +36,37 @@ struct ProjectTests {
         precondition(session.current?.clip.samples == audio.samples)
         let left = audio.envelope(0..<audio.count)
         precondition(left.x < -0.9 && left.y > 0.9 && left.x == left.z)
+        let repairs = Repairs(highPass: 70, notch: 50, edits: [
+            Repair(1000..<3000, edgeMS: 10, db: -12),
+            Repair(5000..<7000, edgeMS: 5, donor: 15000)
+        ])
+        func finishEdit() {
+            let deadline = Date().addingTimeInterval(5)
+            while session.locked && Date() < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+            }
+            precondition(!session.locked && session.error == nil)
+        }
+        session.selected = 7
+        session.repair(repairs)
+        finishEdit()
+        precondition(session.current?.repairs == repairs)
+        let repaired = session.current!.output.samples
+        precondition(repaired != audio.samples)
+        session.undoRegion()
+        finishEdit()
+        precondition(session.current?.output.samples == audio.samples)
+        session.redoRegion()
+        finishEdit()
+        precondition(session.current?.output.samples == repaired)
+        lane.repairs = repairs
+        lane.rendered = try repairs.render(audio)
+        precondition(lane.output.samples == repaired)
+        let bad = Repairs(edits: [Repair(1000..<3000, edgeMS: 10, donor: 1200)])
+        do {
+            _ = try bad.render(audio)
+            fatalError("Overlapping donor accepted")
+        } catch {}
         let scene = Project(tracks: [lane, demo], selected: 7, wind: 0.36, monitor: 0.25, takes: [original])
         let first = root.appendingPathComponent("Quay.drift")
         _ = try scene.write(to: first)
@@ -47,6 +78,7 @@ struct ProjectTests {
         precondition(opened.tracks.map(\.id) == [7,3])
         precondition(opened.tracks[0].clip.samples == audio.samples && opened.tracks[1].clip.samples == demo.clip.samples)
         precondition(opened.tracks[0].clip.name == audio.name)
+        precondition(opened.tracks[0].output.samples == repaired && opened.tracks[0].repairs == repairs)
         let p = opened.tracks[0].p
         precondition(opened.tracks[0].region == lane.region)
         precondition(opened.tracks[1].region == Region(0,demo.clip.count))
@@ -70,8 +102,14 @@ struct ProjectTests {
         precondition(independent.tracks[0].clip.samples == audio.samples)
         let json = copy.appendingPathComponent("Project.json")
         var legacy = try JSONSerialization.jsonObject(with: Data(contentsOf: json)) as! [String:Any]
-        legacy["version"] = 1
+        legacy["version"] = 2
         var layers = legacy["layers"] as! [[String:Any]]
+        for i in layers.indices { layers[i]["repairs"] = nil }
+        legacy["layers"] = layers
+        try JSONSerialization.data(withJSONObject: legacy).write(to: json)
+        let v2 = try Project.read(copy)
+        precondition(v2.tracks[0].output.samples == audio.samples && v2.tracks[0].region == lane.region)
+        legacy["version"] = 1
         for i in layers.indices { layers[i]["region"] = nil }
         legacy["layers"] = layers
         try JSONSerialization.data(withJSONObject: legacy).write(to: json)
@@ -82,6 +120,6 @@ struct ProjectTests {
             _ = try Project.read(copy)
             fatalError("Broken package accepted")
         } catch {}
-        print("Passed project round trip, move, overwrite, Save As, failed save recovery and missing media.")
+        print("Passed repair undo/redo, legacy formats, project round trip, move, overwrite, Save As, failed save recovery and missing media.")
     }
 }

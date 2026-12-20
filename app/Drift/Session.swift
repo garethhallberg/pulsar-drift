@@ -5,6 +5,8 @@ struct Track: Identifiable {
     let id: Int
     var clip: Clip
     var p: DriftParams
+    var repairs = Repairs()
+    var rendered: Clip?
     var region: Region { Region(p.region, frames: clip.count) }
     static func initial(_ i: Int, _ clip: Clip, demo: Bool = false) -> Track {
         var params = DriftParams(gain: 0.55, pan: 0, speed: 1, distance: 0, min_wait: 8, max_wait: 22,
@@ -24,10 +26,13 @@ final class Session: ObservableObject {
     @Published var tracks = [Track]()
     @Published var selected = 0
     @Published var editingWave = false
+    @Published var listen: Listen = .processed
+    @Published var levelMatch = false
+    private var ratio: Float = 1
     @Published var audition: Region?
     @Published var projectID = UUID()
-    @Published private var past = [Int: [Region]]()
-    @Published private var future = [Int: [Region]]()
+    @Published private var past = [Int: [WaveEdit]]()
+    @Published private var future = [Int: [WaveEdit]]()
     var current: Track? { tracks.first { $0.id == selected } }
     var canUndo: Bool { past[selected]?.isEmpty == false && !locked && !playing }
     var canRedo: Bool { future[selected]?.isEmpty == false && !locked && !playing }
@@ -105,35 +110,97 @@ final class Session: ObservableObject {
             audition = nil
         }
     }
+    func compare(_ mode: Listen, matched: Bool) {
+        listen = mode
+        levelMatch = matched
+        guard audition != nil else { return }
+        let gains: (Float,Float)
+        switch mode {
+        case .processed: gains = (matched ? min(1,ratio) : 1, 0)
+        case .original: gains = (0, matched ? min(1,1/ratio) : 1)
+        case .difference: gains = (-1,1)
+        }
+        check(drift_compare(host, gains.0, gains.1))
+    }
+
     func preview(_ range: Range<Int>) {
         guard !playing, !locked, let t = current else { return }
         let r = t.region.selecting(range)
         guard r.valid(t.clip.count) else { return }
-        if check(drift_preview(host, UInt32(t.id), r.native)) {
-            audition = r
-            playing = true
+        func start(_ match: Float) {
+            ratio = match
+            if check(drift_preview(host, UInt32(t.id), r.native)) {
+                audition = r
+                playing = true
+                if t.rendered != nil { compare(listen, matched: levelMatch) }
+            }
+        }
+        if t.rendered == nil { start(1); return }
+        projectTask = "Measuring selection…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let match = t.matchingRatio(range)
+            DispatchQueue.main.async {
+                self.projectTask = nil
+                start(match)
+            }
         }
     }
 
     func apply(_ region: Region) {
-        guard let t = current, t.region != region, setRegion(region) else { return }
-        past[selected, default: []].append(t.region)
-        future[selected] = []
+        guard let t = current else { return }
+        change(WaveEdit(region: region, repairs: t.repairs))
     }
-    private func setRegion(_ region: Region) -> Bool {
-        guard !playing, !locked, let t = current, region.valid(t.clip.count) else { return false }
-        edit(selected) { $0.region = region.native }
-        return current?.region == region
+    func repair(_ settings: Repairs) {
+        guard let t = current else { return }
+        change(WaveEdit(region: t.region, repairs: settings))
+    }
+    private enum Direction { case edit, undo, redo }
+    private func change(_ next: WaveEdit, _ direction: Direction = .edit) {
+        guard !playing, !locked, let t = current, t.waveform != next,
+              next.region.valid(t.clip.count) else { return }
+        func record() {
+            switch direction {
+            case .edit:
+                past[t.id, default: []].append(t.waveform)
+                future[t.id] = []
+            case .undo:
+                past[t.id]?.removeLast()
+                future[t.id, default: []].append(t.waveform)
+            case .redo:
+                future[t.id]?.removeLast()
+                past[t.id, default: []].append(t.waveform)
+            }
+            dirty = true
+        }
+        if t.repairs == next.repairs {
+            edit(t.id) { $0.region = next.region.native }
+            if current?.region == next.region { record() }
+            return
+        }
+        projectTask = "Rendering repairs…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try next.repairs.render(t.clip) }
+            DispatchQueue.main.async {
+                self.projectTask = nil
+                guard let index = self.tracks.firstIndex(where: { $0.id == t.id }) else { return }
+                do {
+                    var updated = t
+                    updated.p.region = next.region.native
+                    updated.repairs = next.repairs
+                    updated.rendered = try result.get()
+                    guard self.load(updated) else { return }
+                    self.tracks[index] = updated
+                    self.listen = .processed
+                    record()
+                } catch { self.error = error.localizedDescription }
+            }
+        }
     }
     func undoRegion() {
-        guard let old = current?.region, let r = past[selected]?.last, setRegion(r) else { return }
-        past[selected]?.removeLast()
-        future[selected, default: []].append(old)
+        if let previous = past[selected]?.last { change(previous, .undo) }
     }
     func redoRegion() {
-        guard let old = current?.region, let r = future[selected]?.last, setRegion(r) else { return }
-        future[selected]?.removeLast()
-        past[selected, default: []].append(old)
+        if let next = future[selected]?.last { change(next, .redo) }
     }
     func extract(_ range: Range<Int>) {
         guard !playing, !locked, let t = current,
@@ -145,7 +212,7 @@ final class Session: ObservableObject {
         p.mode = 0
         p.mute = 0
         p.solo = 0
-        let layer = Track(id: slot, clip: t.clip, p: p)
+        let layer = Track(id: slot, clip: t.clip, p: p, repairs: t.repairs, rendered: t.rendered)
         guard load(layer) else { return }
         tracks.append(layer)
         selected = slot
@@ -160,7 +227,12 @@ final class Session: ObservableObject {
         if !ready || check(drift_edit(host,UInt32(id),p)) { tracks[index].p = p; dirty = true }
     }
     private func load(_ track: Track) -> Bool {
-        !ready || check(drift_load(host,UInt32(track.id),track.p,track.clip.samples,UInt32(track.clip.count)))
+        guard ready else { return true }
+        if let processed = track.rendered {
+            return check(drift_load_pair(host, UInt32(track.id), track.p, processed.samples,
+                                         track.clip.samples, UInt32(track.clip.count)))
+        }
+        return check(drift_load(host,UInt32(track.id),track.p,track.clip.samples,UInt32(track.clip.count)))
     }
     func remove(_ id: Int) {
         guard audition == nil else { return }
@@ -232,6 +304,7 @@ final class Session: ObservableObject {
     private func install(_ scene: Project, url: URL?) {
         projectID = UUID()
         editingWave = false
+        listen = .processed
         past.removeAll()
         future.removeAll()
         tracks = scene.tracks

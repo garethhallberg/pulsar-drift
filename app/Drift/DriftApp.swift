@@ -95,13 +95,13 @@ struct Studio: View {
                             takes
                         }.padding(18)
                     }
+                    Divider()
+                    ScrollView {
+                        if let track = s.current {
+                            Inspector(s: s, track: track).padding(18)
+                        }
+                    }.frame(width: 262).background(slate.opacity(0.6))
                 }
-                Divider()
-                ScrollView {
-                    if let track = s.tracks.first(where: { $0.id == s.selected }) {
-                        Inspector(s: s, track: track).padding(18).disabled(s.audition != nil)
-                    }
-                }.frame(width: 262).background(slate.opacity(0.6))
             }
             Divider()
             transport
@@ -180,7 +180,7 @@ struct LaneView: View {
             }.frame(width: 158, alignment: .leading)
             Canvas { context, size in
                 let mid = size.height/2
-                let peaks = track.clip.peaks
+                let peaks = track.output.peaks
                 var path = Path()
                 let columns = max(1, Int(size.width / 2))
                 for i in 0..<columns {
