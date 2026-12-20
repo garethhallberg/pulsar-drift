@@ -29,6 +29,13 @@ extern "C" fn drift_play(h: Option<&mut Host>, on: bool) -> bool {
     h.is_some_and(|h| h.send(Command::Play(on)))
 }
 #[no_mangle]
+extern "C" fn drift_preview(h: Option<&mut Host>, i: u32, r: drift_engine::Region) -> bool {
+    (i as usize) < LANES
+        && r.end > 0
+        && r.valid(RATE * 600)
+        && h.is_some_and(|h| h.send(Command::Preview(i as usize, r)))
+}
+#[no_mangle]
 extern "C" fn drift_mix(h: Option<&mut Host>, monitor: f32, wind: f32) -> bool {
     (0.0..=1.).contains(&monitor)
         && (0.0..=1.).contains(&wind)
@@ -48,6 +55,7 @@ unsafe extern "C" fn drift_load(
 ) -> bool {
     if i as usize >= LANES
         || !p.valid()
+        || !p.region.valid(n as usize)
         || n as usize > RATE * 600
         || (n > 0 && (data.is_null() || n < 8))
     {

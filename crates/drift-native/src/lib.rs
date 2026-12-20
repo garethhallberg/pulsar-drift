@@ -47,6 +47,7 @@ pub enum Command {
     Load(usize, Vec<Frame>, Params),
     Set(usize, Params),
     Play(bool),
+    Preview(usize, drift_engine::Region),
     Mix(f32, f32),
 }
 pub struct Status {
@@ -93,6 +94,10 @@ impl Player {
             match cmd {
                 Command::Load(i, a, p) => {
                     let lane = &mut self.mixer.lanes[i];
+                    if !p.region.valid(a.len()) {
+                        let _ = self.retired.push(a);
+                        continue;
+                    }
                     let old = std::mem::replace(&mut lane.audio, a);
                     let _ = self.retired.push(old);
                     lane.params = p;
@@ -100,13 +105,23 @@ impl Player {
                 }
                 Command::Set(i, p) => {
                     let lane = &mut self.mixer.lanes[i];
-                    let reset = lane.params.mode != p.mode || lane.params.seed != p.seed;
+                    if !p.region.valid(lane.audio.len()) {
+                        continue;
+                    }
+                    let reset = lane.params.region != p.region
+                        || lane.params.mode != p.mode
+                        || lane.params.seed != p.seed;
                     lane.params = p;
                     if reset {
                         lane.rewind()
                     }
                 }
+                Command::Preview(i, r) => {
+                    self.mixer.preview(i, r);
+                    self.playing = true;
+                }
                 Command::Play(on) => {
+                    self.mixer.stop_preview();
                     self.playing = on;
                     if !on {
                         self.elapsed = 0;

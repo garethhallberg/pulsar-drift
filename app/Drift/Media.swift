@@ -11,6 +11,32 @@ struct Clip {
     let name: String
     let samples: [Float]
     let peaks: [Float]
+    // Min/max stereo envelopes for the editor. Only the two partial edge
+    // blocks of a display column ever need a sample-by-sample scan.
+    private let envelopes: [SIMD4<Float>]
+    let displayScale: Float
+    private static let block = 128
+    private static func envelope(_ samples: [Float], _ frames: Range<Int>) -> SIMD4<Float> {
+        var v = SIMD4<Float>(repeating: 0)
+        for i in frames {
+            let l = samples[2*i], r = samples[2*i+1]
+            v = SIMD4(min(v.x,l), max(v.y,l), min(v.z,r), max(v.w,r))
+        }
+        return v
+    }
+    func envelope(_ frames: Range<Int>) -> SIMD4<Float> {
+        let b = Self.block
+        let start = frames.lowerBound, end = frames.upperBound
+        let first = (start+b-1)/b, last = end/b
+        if first >= last { return Self.envelope(samples, frames) / displayScale }
+        var v = Self.envelope(samples,start..<first*b)
+        for i in first..<last {
+            let x = envelopes[i]
+            v = SIMD4(min(v.x,x.x), max(v.y,x.y), min(v.z,x.z), max(v.w,x.w))
+        }
+        let x = Self.envelope(samples,last*b..<end)
+        return SIMD4(min(v.x,x.x), max(v.y,x.y), min(v.z,x.z), max(v.w,x.w)) / displayScale
+    }
     var url: URL?
     var count: Int { samples.count / 2 }
 
@@ -26,6 +52,11 @@ struct Clip {
             bins.append(peak)
         }
         let scale = max(0.001, bins.max() ?? 1)
+        displayScale = scale
+        let n = samples.count / 2
+        envelopes = stride(from: 0, to: n, by: Self.block).map {
+            Self.envelope(samples, $0..<min(n,$0+Self.block))
+        }
         peaks = bins.map { $0 / scale }
     }
 

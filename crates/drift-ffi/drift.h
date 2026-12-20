@@ -5,15 +5,18 @@
 
 typedef struct DriftHost DriftHost;
 typedef struct DriftTake DriftTake;
+typedef struct { uint32_t start, end, fade_in, fade_out, reverse; } DriftRegion;
 typedef struct {
     float gain, pan, speed, distance, min_wait, max_wait, wind;
     uint32_t mode, mute, solo, seed;
+    DriftRegion region;
 } DriftParams;
 
 // Host calls are serialised on the main thread. Error buffer is 512 bytes.
 DriftHost *drift_open(char *error);
 void drift_close(DriftHost *);
 bool drift_play(DriftHost *, bool);
+bool drift_preview(DriftHost *, uint32_t lane, DriftRegion);
 bool drift_mix(DriftHost *, float monitor, float wind);
 bool drift_edit(DriftHost *, uint32_t lane, DriftParams);
 bool drift_load(DriftHost *, uint32_t lane, DriftParams, const float *interleaved, uint32_t frames);

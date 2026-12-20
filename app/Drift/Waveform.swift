@@ -1,0 +1,209 @@
+import SwiftUI
+
+private func seconds(_ frames: Int) -> String {
+    String(format: "%.3f s", Double(frames) / 48000)
+}
+
+// All selection and viewport bounds are in original source frames.
+struct Waveform: View {
+    @ObservedObject var s: Session
+    let track: Track
+    @State private var selection: Range<Int>
+    @State private var offset = 0
+    @State private var span: Int
+    @State private var anchor: Int?
+    @State private var fadeDraft: Region?
+
+    init(s: Session, track: Track) {
+        self.s = s
+        self.track = track
+        _selection = State(initialValue: track.region.start..<track.region.end)
+        _span = State(initialValue: track.clip.count)
+    }
+
+    var n: Int { track.clip.count }
+    var tint: Color { colours[track.id] }
+    var region: Region { fadeDraft ?? track.region }
+    var blocked: Bool { s.playing || s.locked }
+    func zoom(_ length: Int, center: Int) {
+        span = min(n, max(32, length))
+        offset = max(0, min(n-span, center-span/2))
+    }
+    var body: some View {
+        VStack(spacing: 14) {
+            HStack {
+                Button { s.editingWave = false } label: { Label("Layers", systemImage: "chevron.left") }
+                    .disabled(s.audition != nil)
+                Text(track.clip.name).font(.headline).lineLimit(1)
+                Spacer()
+                Button { s.undoRegion() } label: { Image(systemName: "arrow.uturn.backward") }
+                    .help("Undo waveform edit").disabled(!s.canUndo)
+                Button { s.redoRegion() } label: { Image(systemName: "arrow.uturn.forward") }
+                    .help("Redo waveform edit").disabled(!s.canRedo)
+                Button("Reset") { s.apply(Region(0,n)) }.disabled(blocked || track.region == Region(0,n))
+            }
+            HStack {
+                Text("Source").foregroundStyle(.secondary)
+                Text(seconds(n)).monospacedDigit()
+                Spacer()
+                Button { zoom(span*2, center: offset+span/2) } label: { Image(systemName:"minus.magnifyingglass") }
+                    .disabled(span == n)
+                Button { zoom(span/2, center: offset+span/2) } label: { Image(systemName:"plus.magnifyingglass") }
+                    .disabled(span <= 32)
+                Button("Fit selection") { zoom(selection.count, center: selection.lowerBound+selection.count/2) }
+                Button("Fit all") { zoom(n, center: n/2) }
+            }
+            plot
+            HStack {
+                Text(seconds(offset))
+                Slider(value: Binding(get: { Double(offset) }, set: { offset = Int($0) }),
+                       in: 0...Double(max(1,n-span))).disabled(span == n).accessibilityLabel("Scroll source")
+                Text(seconds(offset+span))
+            }.monospacedDigit().foregroundStyle(.secondary)
+            HStack {
+                Text("Selection").foregroundStyle(.secondary)
+                Text(seconds(selection.lowerBound) + " – " + seconds(selection.upperBound)).monospacedDigit()
+                Spacer()
+                Text(seconds(selection.count)).monospacedDigit().foregroundStyle(tint)
+                Button("Select all") { selection = 0..<n }.disabled(s.audition != nil)
+            }
+            HStack {
+                Button {
+                    if s.audition == nil { s.preview(selection) } else { s.toggle() }
+                } label: {
+                    Label(s.audition == nil ? "Loop selection" : "Stop loop", systemImage: s.audition == nil ? "repeat" : "stop.fill")
+                }.disabled(!s.ready || (blocked && s.audition == nil))
+                Spacer()
+                Group {
+                    Button("Trim") { s.apply(region.selecting(selection)) }
+                        .disabled(selection == region.start..<region.end)
+                    Button("New layer") { s.extract(selection) }.disabled(s.tracks.count >= 8)
+                    Button {
+                        var edit = region
+                        edit.reverse.toggle()
+                        s.apply(edit)
+                    } label: { Label("Reverse", systemImage: region.reverse ? "checkmark.circle.fill" : "arrow.left") }
+                        .help("Reverse the current playback region")
+                }.disabled(blocked)
+            }
+            Divider()
+            HStack(spacing: 20) {
+                fade("Fade in", key: \.fadeIn)
+                fade("Fade out", key: \.fadeOut)
+            }.disabled(blocked)
+            Text(s.playing ? "Stop playback to edit the layer." : "Drag to select or adjust either edge. Trim sets the playback region. Fades and reverse apply to that region.")
+                .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(18)
+        .onChange(of: track.region) { old, new in
+            if old.start != new.start || old.end != new.end {
+                selection = new.start..<new.end
+                if new.start < offset || new.end > offset+span { zoom(n, center: n/2) }
+            }
+        }
+    }
+
+    func fade(_ title: String, key: WritableKeyPath<Region,Int>) -> some View {
+        // Square the slider travel for fine adjustment near zero.
+        let value = Binding<Double>(
+            get: { sqrt(Double(region[keyPath:key])/Double(region.length)) },
+            set: { x in
+                var draft = region
+                draft[keyPath:key] = Int((x*x*Double(draft.length)).rounded())
+                fadeDraft = draft
+            })
+        return VStack {
+            HStack { Text(title); Spacer(); Text(seconds(region[keyPath:key])).monospacedDigit() }
+            Slider(value: value, in: 0...1, onEditingChanged: { active in
+                if !active, let edit = fadeDraft { s.apply(edit); fadeDraft = nil }
+            }).accessibilityLabel(title)
+        }
+    }
+
+    var plot: some View {
+        GeometryReader { geo in
+            let width = max(1,geo.size.width)
+            let k = width / CGFloat(span)
+            let left = CGFloat(selection.lowerBound-offset)*k
+            let right = CGFloat(selection.upperBound-offset)*k
+            let playing = s.audition ?? region
+            ZStack(alignment: .topLeading) {
+                StereoTrace(clip: track.clip, offset: offset, span: span, region: region, tint: tint)
+                    .equatable()
+                Rectangle().fill(tint.opacity(0.13)).frame(width: right-left).offset(x: left)
+                ForEach([left,right], id: \.self) { edge in
+                    Rectangle().fill(tint).frame(width: 2).offset(x: edge-1)
+                    RoundedRectangle(cornerRadius: 2).fill(tint).frame(width: 9,height: 16).offset(x: edge-4.5)
+                }
+                if s.playing && s.positions[track.id] != UInt64.max {
+                    let position = Int(s.positions[track.id])
+                    let frame = playing.reverse ? playing.end-1-position : playing.start+position
+                    Rectangle().fill(.white).frame(width: 1.5).offset(x: CGFloat(frame-offset)*k)
+                }
+            }
+            .frame(width: width, height: geo.size.height, alignment: .topLeading)
+            .clipped().contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                guard s.audition == nil else { return }
+                let x = drag.startLocation.x
+                if anchor == nil {
+                    if abs(x-left) <= 7 { anchor = selection.upperBound }
+                    else if abs(x-right) <= 7 { anchor = selection.lowerBound }
+                    else { anchor = min(n,max(0,offset+Int(x/k))) }
+                }
+                let a = anchor ?? 0
+                let b = min(n,max(0,offset+Int((drag.location.x/k).rounded())))
+                let start = min(n-8,min(a,b))
+                selection = start..<max(start+8,max(a,b))
+            }.onEnded { _ in anchor = nil })
+        }.frame(minHeight: 150, maxHeight: .infinity)
+    }
+}
+
+private struct StereoTrace: View, Equatable {
+    let clip: Clip
+    let offset, span: Int
+    let region: Region
+    let tint: Color
+    static func == (a: Self, b: Self) -> Bool {
+        // Parent identity changes with the project and layer.
+        a.offset == b.offset && a.span == b.span && a.region == b.region && a.tint == b.tint
+    }
+    var body: some View {
+        Canvas { context, size in
+            let w = max(1,Int(size.width))
+            let h = size.height
+            let scale = size.width/CGFloat(span)
+            func x(_ frame: Int) -> CGFloat { CGFloat(frame-offset)*scale }
+            let active = CGRect(x: x(region.start), y: 0, width: CGFloat(region.length)*scale, height: h)
+            context.fill(Path(active), with: .color(slate))
+            var lines = Path()
+            for i in 0..<w {
+                let a = offset+i*span/w
+                let b = max(a+1,offset+(i+1)*span/w)
+                let v = clip.envelope(a..<b)
+                for c in 0..<2 {
+                    let mid = h * (c == 0 ? 0.25 : 0.75)
+                    lines.move(to: CGPoint(x: CGFloat(i), y: mid-h*0.23*CGFloat(v[2*c+1])-0.4))
+                    lines.addLine(to: CGPoint(x: CGFloat(i), y: mid-h*0.23*CGFloat(v[2*c])+0.4))
+                }
+            }
+            context.stroke(lines, with: .color(tint.opacity(0.35)), lineWidth: 1)
+            context.drawLayer { layer in
+                layer.clip(to: Path(active))
+                layer.stroke(lines, with: .color(tint), lineWidth: 1)
+            }
+            var fades = Path()
+            let l = region.reverse ? region.fadeOut : region.fadeIn
+            let r = region.reverse ? region.fadeIn : region.fadeOut
+            for (start, end) in [(region.start,region.start+l),(region.end,region.end-r)] where start != end {
+                fades.move(to: CGPoint(x:x(start),y:h))
+                fades.addLine(to: CGPoint(x:x(end),y:0))
+                fades.addLine(to: CGPoint(x:x(start),y:0))
+                fades.closeSubpath()
+            }
+            context.fill(fades, with: .color(.black.opacity(0.45)))
+            context.stroke(fades, with: .color(.orange), lineWidth: 1.5)
+        }.background(.black.opacity(0.4))
+    }
+}

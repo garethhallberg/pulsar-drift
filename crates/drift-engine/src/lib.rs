@@ -4,6 +4,31 @@ pub const RATE: usize = 48000;
 pub const LANES: usize = 8;
 pub type Frame = [f32; 2];
 
+// Source coordinates are half-open stereo frame ranges. Fades follow playback
+// direction, so reversing never changes the stored endpoints.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct Region {
+    pub start: u32,
+    pub end: u32,
+    pub fade_in: u32,
+    pub fade_out: u32,
+    pub reverse: u32,
+}
+impl Region {
+    pub fn valid(self, frames: usize) -> bool {
+        if self.end == 0 {
+            return self == Self::default();
+        }
+        let n = self.end.saturating_sub(self.start);
+        n >= 8
+            && self.end as usize <= frames
+            && self.fade_in <= n
+            && self.fade_out <= n
+            && self.reverse <= 1
+    }
+}
+
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Params {
@@ -18,6 +43,7 @@ pub struct Params {
     pub mute: u32,
     pub solo: u32,
     pub seed: u32,
+    pub region: Region,
 }
 impl Default for Params {
     fn default() -> Self {
@@ -33,6 +59,7 @@ impl Default for Params {
             mute: 0,
             solo: 0,
             seed: 1,
+            region: Region::default(),
         }
     }
 }
@@ -105,10 +132,31 @@ impl Lane {
         self.gain[0].set(volume * (1. - p.pan.max(0.)));
         self.gain[1].set(volume * (1. + p.pan.min(0.)));
     }
+    fn length(&self) -> usize {
+        let r = self.params.region;
+        if r.end == 0 {
+            self.audio.len()
+        } else {
+            (r.end - r.start) as usize
+        }
+    }
     fn sample(&self, t: f64, c: usize) -> f32 {
+        let r = self.params.region;
+        let n = self.length();
+        let at = |i: usize| {
+            let source = if r.reverse != 0 { n - 1 - i } else { i };
+            self.audio[r.start as usize + source][c]
+        };
         let i = t as usize;
-        let x = self.audio[i][c];
-        x + (t - i as f64) as f32 * (self.audio[(i + 1).min(self.audio.len() - 1)][c] - x)
+        let x = at(i);
+        let mut y = x + (t - i as f64) as f32 * (at((i + 1).min(n - 1)) - x);
+        if r.fade_in > 0 {
+            y *= (t as f32 / r.fade_in as f32).min(1.);
+        }
+        if r.fade_out > 0 {
+            y *= (((n - 1) as f64 - t) as f32 / r.fade_out as f32).clamp(0., 1.);
+        }
+        y
     }
     fn mix(&mut self, out: &mut Frame) {
         if self.audio.is_empty() || self.wait == usize::MAX {
@@ -118,7 +166,7 @@ impl Lane {
             self.wait -= 1;
             return;
         }
-        let n = self.audio.len() as f64;
+        let n = self.length() as f64;
         let fade = 2400f64.min(n / 4.);
         let p = self.params;
         for (c, sum) in out.iter_mut().enumerate() {
@@ -155,16 +203,37 @@ impl Lane {
 pub struct Mixer {
     pub lanes: [Lane; LANES],
     pub wind: f32,
+    preview: Option<(usize, Params)>,
 }
 impl Default for Mixer {
     fn default() -> Self {
         Self {
             lanes: Default::default(),
             wind: 0.5,
+            preview: None,
         }
     }
 }
 impl Mixer {
+    pub fn stop_preview(&mut self) {
+        if let Some((id, saved)) = self.preview.take() {
+            self.lanes[id].params = saved;
+            self.lanes[id].rewind();
+        }
+    }
+    pub fn preview(&mut self, id: usize, region: Region) {
+        self.stop_preview();
+        let lane = &mut self.lanes[id];
+        if !region.valid(lane.audio.len()) {
+            return;
+        }
+        self.preview = Some((id, lane.params));
+        lane.params.region = region;
+        lane.params.mode = 0;
+        lane.params.solo = 1;
+        lane.params.mute = 0;
+        lane.rewind();
+    }
     pub fn prepare(&mut self) {
         let solo = self
             .lanes
@@ -176,6 +245,10 @@ impl Mixer {
     }
     pub fn tick(&mut self) -> Frame {
         let mut out = [0.; 2];
+        if let Some((id, _)) = self.preview {
+            self.lanes[id].mix(&mut out);
+            return out;
+        }
         for l in &mut self.lanes {
             l.mix(&mut out)
         }
@@ -240,6 +313,52 @@ pub fn demo(index: usize, out: &mut [Frame]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn region_and_preview() {
+        let mut m = Mixer::default();
+        let l = &mut m.lanes[1];
+        l.audio = (0..64).map(|i| [i as f32, -(i as f32)]).collect();
+        let mut r = Region {
+            start: 8,
+            end: 24,
+            reverse: 1,
+            ..Default::default()
+        };
+        assert!(r.valid(64));
+        assert!(!r.valid(23));
+        l.params.region = r;
+        assert_eq!(l.sample(0., 0), 23.);
+        assert_eq!(l.sample(1.5, 1), -21.5);
+        assert_eq!(l.sample(15., 0), 8.);
+        r.fade_in = 4;
+        r.fade_out = 4;
+        l.params.region = r;
+        assert_eq!(l.sample(0., 0), 0.);
+        assert_eq!(l.sample(2., 0), 10.5);
+        assert_eq!(l.sample(15., 0), 0.);
+        l.params.mute = 1;
+        l.params.mode = 2;
+        m.lanes[0].audio = vec![[1., 1.]; 128];
+        m.lanes[0].params.solo = 1;
+        m.preview(
+            1,
+            Region {
+                start: 10,
+                end: 18,
+                ..Default::default()
+            },
+        );
+        m.prepare();
+        for _ in 0..128 {
+            let x = m.tick();
+            assert!(x[0] > 0. && x[0] == -x[1]);
+        }
+        assert_eq!(m.lanes[0].pos, 0.);
+        m.stop_preview();
+        assert_eq!(m.lanes[1].params.region, r);
+        assert_eq!(m.lanes[1].params.mute, 1);
+        assert_eq!(m.lanes[1].params.mode, 2);
+    }
     #[test]
     fn seeded_replay_and_solo() {
         let mut m = Mixer::default();

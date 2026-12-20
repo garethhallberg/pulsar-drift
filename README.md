@@ -16,6 +16,18 @@ Use an Apple Silicon Mac, macOS 14 or newer, Xcode and Rust with Cargo. Keep the
 4. Press Space to stop. Click 5s, 10s, 30s or 60s to rescue the end of the performance. Shorter histories save all available frames. Playback restarts from the beginning, while history retains audio from earlier passes.
 5. Find the stereo WAVs in `~/Music/Pulsar Drift/Takes` or use **Add layer** to bring one back into the mix. Monitor volume has no effect on the file. Captures use 24-bit PCM, switching to 32-bit float for over-range peaks.
 
+## Waveform editing
+
+Open the waveform button on a layer or choose **Edit waveform** in its inspector. For a captured take, use **Add layer** first. The two traces show left and right channels in original source time. Trimmed audio stays visible at reduced brightness.
+
+- Drag across the source to select audio, then drag either boundary to adjust. Fit selection zooms to the marked frames. Use the magnifiers and scroll slider to navigate.
+- Stop scene playback and click **Loop selection** to hear the selected layer in isolation. This temporarily bypasses mute, solo and event waits. The audition goes through the master capture buffer. Stop the loop to restore scene playback settings.
+- **Trim** sets the layer’s playback boundaries. Reverse and the fade sliders affect the playback region. Reverse swaps the playback direction while keeping the original timeline. Fades follow the playback direction.
+- **New layer** copies the selection into an independent loop with the same source and mix controls. The original layer stays in the mix.
+- Use ⌘Z and ⇧⌘Z for the selected layer’s waveform edits. Reset restores the entire source without fades or reverse. Undo history is per session. Save stores the edits without modifying the recording.
+
+Version 0.3 opens 0.2 projects. Saving writes version 2 of the project format. Use Save As to keep a copy for older builds.
+
 ## Projects
 
 Use the Project menu or File → New Project (⌘N), Open Project (⌘O), Save (⌘S) and Save As (⇧⌘S). A dot after the title marks unsaved changes. Save As switches to the new copy. Opening or creating a project stops playback and clears the rolling history. Capture anything you want to keep before switching, quitting or reconnecting audio.
@@ -24,7 +36,7 @@ Each .drift package contains a versioned JSON manifest, copies of the original r
 
 The takes list also shows the Mac’s local WAV library. A folder symbol marks project takes. Other local recordings only travel with the project if used in a layer. WAVs in Music remain available after discarding a scene. Use File → Reconnect Audio after changing output devices.
 
-Trimming, repair, extension and AI are future work.
+Split, repair, extension and AI are future work.
 
 ## Checks
 

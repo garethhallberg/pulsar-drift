@@ -60,6 +60,31 @@ struct Smoke {
         precondition(file.fileFormat.streamDescription.pointee.mBitsPerChannel == 24)
         precondition(clip.count == take.frames && clip.count > 24000)
         precondition(clip.samples.contains(where: { abs($0) > 0.01 }))
+        // A muted event still auditions in isolation, reading only the marked
+        // reversed section. The source outside the selection has opposite polarity.
+        var test = tracks[0].p
+        test.mode = 1
+        test.mute = 1
+        test.pan = 0
+        test.gain = 0.5
+        var samples = [Float](repeating: -0.25, count: 96000)
+        for i in 12000..<24000 {
+            samples[i*2] = 0.25
+            samples[i*2+1] = 0.125
+        }
+        precondition(drift_load(host, 0, test, samples, 48000))
+        let r = DriftRegion(start: 12000, end: 24000, fade_in: 0, fade_out: 0, reverse: 1)
+        precondition(drift_preview(host, 0, r))
+        Thread.sleep(forTimeInterval: 1.3)
+        precondition(drift_play(host, false))
+        Thread.sleep(forTimeInterval: 0.1)
+        guard let loop = Capture(host, seconds: 1) else { throw DriftError("Missing preview") }
+        let preview = try Clip.read(loop.save(in: folder))
+        for i in 0..<preview.count {
+            precondition(abs(preview.samples[i*2]-0.125) < 0.0001)
+            precondition(abs(preview.samples[i*2+1]-0.0625) < 0.0001)
+        }
+        print("Isolated loop preview passed.")
         print("Core Audio, stop, capture, 24-bit stereo WAV and reimport passed for \(clip.count) frames.")
     }
 }

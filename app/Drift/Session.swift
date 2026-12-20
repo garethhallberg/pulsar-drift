@@ -5,9 +5,10 @@ struct Track: Identifiable {
     let id: Int
     var clip: Clip
     var p: DriftParams
+    var region: Region { Region(p.region, frames: clip.count) }
     static func initial(_ i: Int, _ clip: Clip, demo: Bool = false) -> Track {
         var params = DriftParams(gain: 0.55, pan: 0, speed: 1, distance: 0, min_wait: 8, max_wait: 22,
-                                 wind: 0, mode: 0, mute: 0, solo: 0, seed: UInt32(71+i))
+                                 wind: 0, mode: 0, mute: 0, solo: 0, seed: UInt32(71+i), region: DriftRegion())
         if demo {
             params.pan = [-0.38, -0.08, 0.48, 0.15][i]
             params.gain = [0.30, 0.69, 0.57, 0.64][i]
@@ -22,6 +23,14 @@ struct Track: Identifiable {
 final class Session: ObservableObject {
     @Published var tracks = [Track]()
     @Published var selected = 0
+    @Published var editingWave = false
+    @Published var audition: Region?
+    @Published var projectID = UUID()
+    @Published private var past = [Int: [Region]]()
+    @Published private var future = [Int: [Region]]()
+    var current: Track? { tracks.first { $0.id == selected } }
+    var canUndo: Bool { past[selected]?.isEmpty == false && !locked && !playing }
+    var canRedo: Bool { future[selected]?.isEmpty == false && !locked && !playing }
     @Published var playing = false
     @Published var busy = false
     @Published var saving = false
@@ -47,7 +56,8 @@ final class Session: ObservableObject {
     var title: String { projectURL?.deletingPathExtension().lastPathComponent ?? defaultTitle }
     private var defaultTitle: String { tracks.isEmpty ? "New soundscape" : tracks.allSatisfy { $0.clip.url == nil } ? "Humber at dusk" : "Field session" }
 
-    init() {
+    init(startAudio: Bool = true) {
+        guard startAudio else { return }
         refresh()
         connect()
         demo(startup: true)
@@ -57,6 +67,7 @@ final class Session: ObservableObject {
     func connect() {
         timer?.invalidate()
         drift_close(host)
+        audition = nil
         playing = false
         history = 0
         elapsed = 0
@@ -76,6 +87,7 @@ final class Session: ObservableObject {
             timer?.invalidate()
             error = "Audio output disconnected. Capture any remaining history before reconnecting."
             playing = false
+            audition = nil
             return
         }
         if h != history { history = h }
@@ -88,11 +100,61 @@ final class Session: ObservableObject {
         return ok
     }
     func toggle() {
-        if check(drift_play(host, !playing)) { playing.toggle() }
+        if check(drift_play(host, !playing)) {
+            playing.toggle()
+            audition = nil
+        }
     }
+    func preview(_ range: Range<Int>) {
+        guard !playing, !locked, let t = current else { return }
+        let r = t.region.selecting(range)
+        guard r.valid(t.clip.count) else { return }
+        if check(drift_preview(host, UInt32(t.id), r.native)) {
+            audition = r
+            playing = true
+        }
+    }
+
+    func apply(_ region: Region) {
+        guard let t = current, t.region != region, setRegion(region) else { return }
+        past[selected, default: []].append(t.region)
+        future[selected] = []
+    }
+    private func setRegion(_ region: Region) -> Bool {
+        guard !playing, !locked, let t = current, region.valid(t.clip.count) else { return false }
+        edit(selected) { $0.region = region.native }
+        return current?.region == region
+    }
+    func undoRegion() {
+        guard let old = current?.region, let r = past[selected]?.last, setRegion(r) else { return }
+        past[selected]?.removeLast()
+        future[selected, default: []].append(old)
+    }
+    func redoRegion() {
+        guard let old = current?.region, let r = future[selected]?.last, setRegion(r) else { return }
+        future[selected]?.removeLast()
+        past[selected, default: []].append(old)
+    }
+    func extract(_ range: Range<Int>) {
+        guard !playing, !locked, let t = current,
+              let slot = (0..<8).first(where: { i in !tracks.contains { $0.id == i } }) else { return }
+        let r = t.region.selecting(range)
+        guard r.valid(t.clip.count) else { return }
+        var p = t.p
+        p.region = r.native
+        p.mode = 0
+        p.mute = 0
+        p.solo = 0
+        let layer = Track(id: slot, clip: t.clip, p: p)
+        guard load(layer) else { return }
+        tracks.append(layer)
+        selected = slot
+        dirty = true
+    }
+
     private func mix() { if ready { check(drift_mix(host,volume,wind)) } }
     func edit(_ id: Int, _ change: (inout DriftParams) -> Void) {
-        guard let index = tracks.firstIndex(where: {$0.id == id}) else { return }
+        guard audition == nil, let index = tracks.firstIndex(where: {$0.id == id}) else { return }
         var p = tracks[index].p
         change(&p)
         if !ready || check(drift_edit(host,UInt32(id),p)) { tracks[index].p = p; dirty = true }
@@ -101,10 +163,14 @@ final class Session: ObservableObject {
         !ready || check(drift_load(host,UInt32(track.id),track.p,track.clip.samples,UInt32(track.clip.count)))
     }
     func remove(_ id: Int) {
+        guard audition == nil else { return }
         if !ready || check(drift_load(host,UInt32(id),DriftParams(),nil,0)) {
             dirty = true
+            past[id] = nil
+            future[id] = nil
             tracks.removeAll { $0.id == id }
             if selected == id { selected = tracks.first?.id ?? 0 }
+            if tracks.isEmpty { editingWave = false }
             if tracks.isEmpty && playing { toggle() }
         }
     }
@@ -164,6 +230,10 @@ final class Session: ObservableObject {
     }
 
     private func install(_ scene: Project, url: URL?) {
+        projectID = UUID()
+        editingWave = false
+        past.removeAll()
+        future.removeAll()
         tracks = scene.tracks
         selected = scene.selected
         projectTakes = scene.takes

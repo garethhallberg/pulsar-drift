@@ -5,11 +5,45 @@ extension UTType {
     static let driftProject = UTType(exportedAs: "com.sunkisland.pulsardrift.project", conformingTo: .package)
 }
 
+struct Region: Codable, Equatable {
+    var start: Int
+    var end: Int
+    var fadeIn = 0
+    var fadeOut = 0
+    var reverse = false
+    var length: Int { end - start }
+
+    init(_ start: Int, _ end: Int) { self.start = start; self.end = end }
+    init(_ value: DriftRegion, frames: Int) {
+        start = Int(value.start)
+        end = value.end == 0 ? frames : Int(value.end)
+        fadeIn = Int(value.fade_in)
+        fadeOut = Int(value.fade_out)
+        reverse = value.reverse != 0
+    }
+    func valid(_ frames: Int) -> Bool {
+        start >= 0 && end <= frames && end > start && length >= 8 &&
+            (0...length).contains(fadeIn) && (0...length).contains(fadeOut)
+    }
+    var native: DriftRegion {
+        DriftRegion(start: UInt32(start), end: UInt32(end), fade_in: UInt32(fadeIn),
+                    fade_out: UInt32(fadeOut), reverse: reverse ? 1 : 0)
+    }
+    func selecting(_ range: Range<Int>) -> Region {
+        var r = Region(range.lowerBound, range.upperBound)
+        r.fadeIn = min(fadeIn, r.length)
+        r.fadeOut = min(fadeOut, r.length)
+        r.reverse = reverse
+        return r
+    }
+}
+
 // Keep the disk schema independent of C struct packing and the live audio host.
 private struct Layer: Codable {
     let id: Int
     let name, media: String
     let frames: Int
+    let region: Region?
     let gain, pan, speed, distance, minWait, maxWait, wind: Float
     let mode, mute, solo, seed: UInt32
 
@@ -18,6 +52,7 @@ private struct Layer: Codable {
         name = t.clip.name
         self.media = media
         frames = t.clip.count
+        region = t.region
         let p = t.p
         gain = p.gain
         pan = p.pan
@@ -33,7 +68,7 @@ private struct Layer: Codable {
     }
 
     func parameters() throws -> DriftParams {
-        guard (0..<8).contains(id), (8...28_800_000).contains(frames),
+        guard region?.valid(frames) != false, (0..<8).contains(id), (8...28_800_000).contains(frames),
               (0...1.5).contains(gain), (-1...1).contains(pan), (0.25...2).contains(speed),
               (0...1).contains(distance), (-1...1).contains(wind),
               minWait >= 0, minWait <= 119, maxWait >= 0.1, minWait < maxWait, maxWait <= 120,
@@ -42,7 +77,7 @@ private struct Layer: Codable {
         }
         return DriftParams(gain: gain, pan: pan, speed: speed, distance: distance,
                            min_wait: minWait, max_wait: maxWait, wind: wind,
-                           mode: mode, mute: mute, solo: solo, seed: seed)
+                           mode: mode, mute: mute, solo: solo, seed: seed, region: region?.native ?? DriftRegion())
     }
 }
 
@@ -78,7 +113,7 @@ struct Project {
         let manifest = try file("Project.json", in: url)
         let data = try Data(contentsOf: manifest)
         let m = try JSONDecoder().decode(Manifest.self, from: data)
-        guard m.version == 1 else { throw DriftError("Unsupported Drift project version \(m.version).") }
+        guard (1...2).contains(m.version) else { throw DriftError("Unsupported Drift project version \(m.version).") }
         guard m.layers.count <= 8, Set(m.layers.map(\.id)).count == m.layers.count,
               (0...1).contains(m.wind), (0...1).contains(m.monitor),
               m.layers.isEmpty || m.layers.contains(where: { $0.id == m.selected }),
@@ -129,7 +164,7 @@ struct Project {
             try fm.copyItem(at: take, to: staging.appendingPathComponent(name))
             return name
         }
-        let m = Manifest(version: 1, layers: layers, selected: selected, wind: wind, monitor: monitor, takes: names)
+        let m = Manifest(version: 2, layers: layers, selected: selected, wind: wind, monitor: monitor, takes: names)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(m).write(to: staging.appendingPathComponent("Project.json"))

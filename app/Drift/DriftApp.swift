@@ -19,17 +19,23 @@ struct DriftApp: App {
         .defaultSize(width: 1120, height: 770)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Project") { session.newProject() }.keyboardShortcut("n").disabled(session.locked)
-                Button("Open Project…") { session.chooseProject() }.keyboardShortcut("o").disabled(session.locked)
+                Button("New Project") { session.newProject() }.keyboardShortcut("n").disabled(session.locked || session.audition != nil)
+                Button("Open Project…") { session.chooseProject() }.keyboardShortcut("o").disabled(session.locked || session.audition != nil)
                 Divider()
                 Button("Import Audio…") { session.choose() }.keyboardShortcut("i")
-                    .disabled(session.locked)
-                Button("Reconnect Audio") { session.connect() }.disabled(session.locked)
+                    .disabled(session.locked || session.audition != nil)
+                Button("Reconnect Audio") { session.connect() }.disabled(session.locked || session.audition != nil)
+            }
+            CommandGroup(replacing: .undoRedo) {
+                Button("Undo Waveform Edit") { session.undoRegion() }
+                    .keyboardShortcut("z").disabled(!session.canUndo)
+                Button("Redo Waveform Edit") { session.redoRegion() }
+                    .keyboardShortcut("z", modifiers: [.command,.shift]).disabled(!session.canRedo)
             }
             CommandGroup(replacing: .saveItem) {
-                Button("Save") { session.save() }.keyboardShortcut("s").disabled(session.locked)
+                Button("Save") { session.save() }.keyboardShortcut("s").disabled(session.locked || session.audition != nil)
                 Button("Save As…") { session.save(asCopy: true) }
-                    .keyboardShortcut("s", modifiers: [.command, .shift]).disabled(session.locked)
+                    .keyboardShortcut("s", modifiers: [.command, .shift]).disabled(session.locked || session.audition != nil)
             }
         }
     }
@@ -59,10 +65,10 @@ struct Studio: View {
                     Button("Save") { s.save() }
                     Button("Save As…") { s.save(asCopy: true) }
                 } label: { Label("Project", systemImage: "folder") }
-                    .fixedSize().disabled(s.locked)
+                    .fixedSize().disabled(s.locked || s.audition != nil)
                 if s.tracks.isEmpty { Button("Load demo") { s.demo() }.disabled(s.busy) }
                 Button { s.choose() } label: { Label("Import audio", systemImage: "plus") }
-                    .disabled(s.busy || s.tracks.count == 8)
+                    .disabled(s.busy || s.tracks.count == 8 || s.audition != nil)
                 Button {
                     s.toggle()
                 } label: {
@@ -73,22 +79,27 @@ struct Studio: View {
             }.controlSize(.large).padding(20)
             Divider()
             HStack(spacing: 0) {
-                ScrollView {
-                    VStack(spacing: 10) {
-                        if s.tracks.isEmpty && !s.busy {
-                            ContentUnavailableView("Import a field recording", systemImage: "waveform",
-                                description: Text("Choose mono or stereo WAV, AIFF or M4A files."))
-                        }
-                        ForEach(s.tracks) { track in
-                            LaneView(s: s, track: track)
-                        }
-                        takes
-                    }.padding(18)
+                if s.editingWave, let current = s.current {
+                    Waveform(s: s, track: current)
+                        .id("\(s.projectID)-\(current.id)")
+                } else {
+                    ScrollView {
+                        VStack(spacing: 10) {
+                            if s.tracks.isEmpty && !s.busy {
+                                ContentUnavailableView("Import a field recording", systemImage: "waveform",
+                                    description: Text("Choose mono or stereo WAV, AIFF or M4A files."))
+                            }
+                            ForEach(s.tracks) { track in
+                                LaneView(s: s, track: track)
+                            }
+                            takes
+                        }.padding(18)
+                    }
                 }
                 Divider()
                 ScrollView {
                     if let track = s.tracks.first(where: { $0.id == s.selected }) {
-                        Inspector(s: s, track: track).padding(18)
+                        Inspector(s: s, track: track).padding(18).disabled(s.audition != nil)
                     }
                 }.frame(width: 262).background(slate.opacity(0.6))
             }
@@ -119,7 +130,7 @@ struct Studio: View {
                         Image(systemName: "folder.fill").foregroundStyle(sea).help("Included in this project")
                     }
                     Spacer()
-                    Button("Add layer") { s.add([url]) }.disabled(s.busy || s.tracks.count == 8)
+                    Button("Add layer") { s.add([url]) }.disabled(s.busy || s.tracks.count == 8 || s.audition != nil)
                     Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 }
             }
@@ -164,7 +175,7 @@ struct LaneView: View {
             VStack(alignment: .leading, spacing: 7) {
                 Text(track.clip.name).font(.headline).lineLimit(1).truncationMode(.middle)
                 let mode = ["Loop","Event","Once"][Int(track.p.mode)]
-                Text(String(format: "%@  ·  %.1f s", mode, Double(track.clip.count)/48000))
+                Text(String(format: "%@  ·  %.1f s", mode, Double(track.region.length)/48000))
                     .font(.callout).foregroundStyle(.secondary)
             }.frame(width: 158, alignment: .leading)
             Canvas { context, size in
@@ -173,18 +184,23 @@ struct LaneView: View {
                 var path = Path()
                 let columns = max(1, Int(size.width / 2))
                 for i in 0..<columns {
-                    let height = max(0.6, CGFloat(peaks[i*peaks.count/columns])*mid)
+                    let source = track.region.reverse ? columns-1-i : i
+                    let frame = track.region.start + source*track.region.length/columns
+                    let height = max(0.6, CGFloat(peaks[frame*peaks.count/track.clip.count])*mid)
                     let x = CGFloat(i)*2
                     path.move(to: CGPoint(x:x, y:mid-height))
                     path.addLine(to: CGPoint(x:x, y:mid+height))
                 }
                 context.stroke(path, with: .color(tint.opacity(track.p.mute == 1 ? 0.18 : 0.85)), lineWidth: 1.35)
                 if s.playing && pos != UInt64.max {
-                    let x = CGFloat(pos)/CGFloat(track.clip.count)*size.width
+                    let x = CGFloat(pos)/CGFloat(track.region.length)*size.width
                     context.fill(Path(CGRect(x:x, y:0, width:1.5, height:size.height)), with: .color(.white))
                 }
             }.frame(height: 61)
             HStack(spacing: 6) {
+                Button { s.selected = track.id; s.editingWave = true } label: {
+                    Image(systemName: "waveform")
+                }.help("Edit waveform")
                 Button("M") { s.edit(track.id) { $0.mute ^= 1 } }
                     .foregroundStyle(track.p.mute != 0 ? Color.orange : .primary).help("Mute")
                 Button("S") { s.edit(track.id) { $0.solo ^= 1 } }
@@ -215,6 +231,9 @@ struct Inspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(track.clip.name).font(.title3.bold()).lineLimit(1).foregroundStyle(colours[track.id])
+            if !s.editingWave {
+                Button { s.editingWave = true } label: { Label("Edit waveform", systemImage: "waveform") }
+            }
             Picker("Playback", selection: binding(\.mode)) {
                 Text("Loop").tag(UInt32(0))
                 Text("Event").tag(UInt32(1))
