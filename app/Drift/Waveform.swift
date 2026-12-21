@@ -39,21 +39,30 @@ struct Waveform: View {
                 Picker("Inspector", selection: $tab) {
                     Text("Sample").tag(0)
                     Text("Repair").tag(1)
+                    Text("Extend").tag(3)
                     Text("Mix").tag(2)
-                }.labelsHidden().pickerStyle(.segmented).padding([.horizontal,.top], 14)
+                }.labelsHidden().pickerStyle(.segmented).controlSize(.small).padding([.horizontal,.top], 10)
                 ScrollView {
                     if tab == 0 {
                         SampleTools(s: s, track: track, selection: $selection).padding(14)
                     } else if tab == 1 {
                         RepairPanel(s: s, track: track, selection: $selection, donor: $donor)
                             .padding(14)
+                    } else if tab == 3 {
+                        ExtendPanel(s: s, track: track, selection: $selection).padding(12)
                     } else {
                         Inspector(s: s, track: track).padding(14).disabled(s.audition != nil)
                     }
                 }
             }.frame(width: 272).background(slate.opacity(0.6))
         }
-        .onAppear { s.listen = .processed; s.waveRange = selection }
+        .onAppear {
+            if s.playing && s.audition == nil { s.toggle() }
+            if s.takePreview != nil { s.stopListening() }
+            s.listen = .processed
+            s.waveRange = selection
+            if s.openExtend { tab = 3; s.openExtend = false }
+        }
         .onChange(of: selection) { _, newValue in s.waveRange = newValue }
     }
 
@@ -105,7 +114,7 @@ struct Waveform: View {
                 Button {
                     if s.audition == nil { s.preview(selection) } else { s.toggle() }
                 } label: {
-                    Label(s.audition == nil ? "Loop selection" : "Stop loop", systemImage: s.audition == nil ? "repeat" : "stop.fill")
+                    Label(s.audition == nil ? "Loop selection" : (s.singlePass == nil ? "Stop loop" : "Stop selection"), systemImage: s.audition == nil ? "repeat" : "stop.fill")
                 }.disabled(!s.ready || (blocked && s.audition == nil))
                 Spacer()
                 Group {
@@ -125,7 +134,7 @@ struct Waveform: View {
                 fade("Fade in", key: \.fadeIn)
                 fade("Fade out", key: \.fadeOut)
             }.disabled(blocked)
-            Text(s.playing ? "Stop playback to edit the layer." : "Drag to select or adjust either edge. Trim sets the playback region. Fades and reverse apply to that region.")
+            Text(s.playing ? "Stop playback to edit the layer." : "Drag to select or adjust either edge. Space plays the selection once. Trim sets the playback region.")
                 .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(18)
@@ -144,15 +153,17 @@ struct Waveform: View {
 
     func fade(_ title: String, key: WritableKeyPath<Region,Int>) -> some View {
         // Square the slider travel for fine adjustment near zero.
+        let preview = region.selecting(selection)
+        let limit = Double(min(region.length, preview.length))
         let value = Binding<Double>(
-            get: { sqrt(Double(region[keyPath:key])/Double(region.length)) },
+            get: { sqrt(Double(preview[keyPath:key])/limit) },
             set: { x in
                 var draft = region
-                draft[keyPath:key] = Int((x*x*Double(draft.length)).rounded())
+                draft[keyPath:key] = Int((x*x*limit).rounded())
                 fadeDraft = draft
             })
         return VStack {
-            HStack { Text(title); Spacer(); Text(seconds(region[keyPath:key])).monospacedDigit() }
+            HStack { Text(title); Spacer(); Text(seconds(preview[keyPath:key])).monospacedDigit() }
             Slider(value: value, in: 0...1, onEditingChanged: { active in
                 if !active, let edit = fadeDraft { s.apply(edit); fadeDraft = nil }
             }).accessibilityLabel(title)
@@ -176,11 +187,27 @@ struct Waveform: View {
                         .frame(width: max(2, CGFloat(op.end-op.start)*k), height: 4)
                         .offset(x: CGFloat(op.start-offset)*k, y: geo.size.height-4)
                 }
+                if tab == 3 {
+                    ForEach(track.plan.marks.indices, id: \.self) { index in
+                        let mark = track.plan.marks[index]
+                        Rectangle().fill(mark.event ? Color.orange : sea)
+                            .frame(width: max(2, CGFloat(mark.end-mark.start)*k), height: 7)
+                            .offset(x: CGFloat(mark.start-offset)*k, y: mark.event ? 27 : 18)
+                    }
+                    if track.plan.preserve {
+                        let length = min(4800, region.end-region.start)
+                        Rectangle().fill(.yellow.opacity(0.32))
+                            .frame(width: max(2, CGFloat(length)*k))
+                            .offset(x: CGFloat(region.end-length-offset)*k)
+                    }
+                }
                 if let donor {
                     Rectangle().stroke(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: [5,3]))
                         .frame(width: CGFloat(donor.count)*k).offset(x: CGFloat(donor.lowerBound-offset)*k)
                 }
                 Rectangle().fill(tint.opacity(0.13)).frame(width: right-left).offset(x: left)
+                SelectionFades(region: region.selecting(selection), offset: offset, scale: k)
+                    .allowsHitTesting(false)
                 ForEach([left,right], id: \.self) { edge in
                     Rectangle().fill(tint).frame(width: 2).offset(x: edge-1)
                     RoundedRectangle(cornerRadius: 2).fill(tint).frame(width: 9,height: 16).offset(x: edge-4.5)
@@ -199,7 +226,16 @@ struct Waveform: View {
                 if anchor == nil {
                     if abs(x-left) <= 7 { anchor = selection.upperBound }
                     else if abs(x-right) <= 7 { anchor = selection.lowerBound }
-                    else { anchor = min(n,max(0,offset+Int(x/k))) }
+                    else {
+                        let start = min(n-8,max(0,offset+Int(x/k)))
+                        anchor = start
+                        // A click sets an in-point. Only a drag should create a tiny selection.
+                        if drag.translation.width == 0 {
+                            let end = [selection.upperBound, region.end, n].first { $0 >= start+8 } ?? n
+                            selection = start..<end
+                            return
+                        }
+                    }
                 }
                 let a = anchor ?? 0
                 let b = min(n,max(0,offset+Int((drag.location.x/k).rounded())))
@@ -243,18 +279,31 @@ private struct StereoTrace: View, Equatable {
                 layer.clip(to: Path(active))
                 layer.stroke(lines, with: .color(tint), lineWidth: 1)
             }
-            var fades = Path()
-            let l = region.reverse ? region.fadeOut : region.fadeIn
-            let r = region.reverse ? region.fadeIn : region.fadeOut
-            for (start, end) in [(region.start,region.start+l),(region.end,region.end-r)] where start != end {
-                fades.move(to: CGPoint(x:x(start),y:h))
-                fades.addLine(to: CGPoint(x:x(end),y:0))
-                fades.addLine(to: CGPoint(x:x(start),y:0))
-                fades.closeSubpath()
-            }
-            context.fill(fades, with: .color(.black.opacity(0.45)))
-            context.stroke(fades, with: .color(.orange), lineWidth: 1.5)
         }.background(.black.opacity(0.4))
+    }
+}
+
+// Moving a selection only redraws this overlay, leaving the stereo trace cached.
+private struct SelectionFades: View {
+    let region: Region
+    let offset: Int
+    let scale: CGFloat
+
+    var body: some View {
+        Canvas { context, size in
+            func x(_ frame: Int) -> CGFloat { CGFloat(frame-offset)*scale }
+            let left = region.reverse ? region.fadeOut : region.fadeIn
+            let right = region.reverse ? region.fadeIn : region.fadeOut
+            for (edge, length) in [(region.start, left), (region.end, -right)] where length != 0 {
+                var fade = Path()
+                fade.move(to: CGPoint(x: x(edge), y: size.height))
+                fade.addLine(to: CGPoint(x: x(edge+length), y: 0))
+                fade.addLine(to: CGPoint(x: x(edge), y: 0))
+                fade.closeSubpath()
+                context.fill(fade, with: .color(.black.opacity(0.45)))
+                context.stroke(fade, with: .color(.orange), lineWidth: 1.5)
+            }
+        }
     }
 }
 
@@ -468,5 +517,116 @@ private struct SampleTools: View {
             Text("Use Loop selection to check the join. Choose Export to normalise, save a WAV or add a sample to the library.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.disabled(s.playing || s.locked)
+    }
+}
+
+struct TakePreview: View {
+    @ObservedObject var s: Session
+    let url: URL
+    var body: some View {
+        HStack {
+            Button(s.takePreview == url ? "Stop" : "Listen") { s.hear(url: url) }
+            if s.extensions.contains(where: { $0.filename == url.lastPathComponent && $0.plan.wrap }) {
+                Button("Join ×3") { s.hear(url: url, seam: true) }
+                    .help("Listen to the end followed by the opening three times")
+            }
+        }.disabled(!s.ready)
+    }
+}
+
+private struct ExtendPanel: View {
+    @ObservedObject var s: Session
+    let track: Track
+    @Binding var selection: Range<Int>
+    var plan: ExtensionPlan { track.plan }
+
+    func binding<T>(_ key: WritableKeyPath<ExtensionPlan,T>) -> Binding<T> {
+        Binding(get: { plan[keyPath: key] }, set: { value in
+            guard var next = s.current?.plan, s.selected == track.id else { return }
+            next[keyPath: key] = value
+            s.setPlan(next)
+        })
+    }
+
+    func markButton(_ event: Bool) -> some View {
+        let mark = SourceMark(selection, event: event)
+        return Button(event ? "+ Event" : "+ Background") {
+            binding(\.marks).wrappedValue = plan.marks + [mark]
+        }.foregroundStyle(event ? Color.orange : sea)
+            .disabled(!mark.valid(frames: track.clip.count) || selection.lowerBound < track.region.start ||
+                      selection.upperBound > track.region.end || plan.marks.contains(mark) || plan.marks.count >= 256)
+    }
+
+    var marks: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text("Drag over steady background (≥ 0.5 s) inside the playback region. Mark events separately to exclude them from the bed.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack { markButton(false); markButton(true) }
+            ForEach(plan.marks.indices, id: \.self) { i in
+                let mark = plan.marks[i]
+                HStack {
+                    Button {
+                        selection = mark.range
+                    } label: {
+                        Text(mark.event ? "Event" : "Bed").foregroundStyle(mark.event ? Color.orange : sea)
+                        Text(seconds(mark.start) + " – " + seconds(mark.end)).monospacedDigit()
+                    }.buttonStyle(.plain)
+                    Spacer()
+                    Button { var list = plan.marks; list.remove(at: i); binding(\.marks).wrappedValue = list }
+                        label: { Image(systemName: "xmark") }.help("Remove mark")
+                }
+            }
+        }
+    }
+
+    var variation: some View {
+        VStack(alignment: .leading) {
+            Text("Event variation").font(.headline)
+            Stepper("Min wait  \(Int(plan.minWait)) s", value: binding(\.minWait), in: 0...(plan.maxWait-1))
+            Stepper("Max wait  \(Int(plan.maxWait)) s", value: binding(\.maxWait), in: (plan.minWait+1)...300)
+            Text("Level  −\(Int(plan.level)) to 0 dB")
+            Slider(value: binding(\.level), in: 0...12, step: 1)
+            Text("Pan  ±\(Int((plan.pan*100).rounded()))%")
+            Slider(value: binding(\.pan), in: 0...1, step: 0.01)
+            Text("Speed  ±\(Int((plan.speed*100).rounded()))%")
+            Slider(value: binding(\.speed), in: 0...0.1, step: 0.01)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Procedural extension").font(.headline)
+            Text("Uses repaired audio at original speed, before fades, reverse and mix.").foregroundStyle(.secondary)
+            marks
+            Divider()
+            HStack {
+                Text("Total seconds")
+                TextField("1–600", value: binding(\.seconds), format: .number.grouping(.never))
+                Stepper("Duration", value: binding(\.seconds), in: 1...600).labelsHidden()
+            }
+            HStack {
+                Text("Seed")
+                TextField("Seed", value: binding(\.seed), format: .number.grouping(.never))
+                Button { binding(\.seed).wrappedValue = .random(in: .min ... .max) }
+                    label: { Image(systemName: "shuffle") }.help("New seed")
+            }
+            Toggle("Preserve opening", isOn: binding(\.preserve))
+            if plan.preserve {
+                Text("The final 100 ms of the region (yellow) blend into the new bed.").foregroundStyle(.secondary)
+            }
+            Toggle("Prepare loop", isOn: binding(\.wrap))
+            Toggle("Four consecutive seeds", isOn: binding(\.batch))
+            Button(plan.batch ? "Render four takes" : "Render take") { s.extend() }
+                .buttonStyle(.borderedProminent).disabled(s.locked || !plan.marks.contains { !$0.event })
+            if let record = s.extensions.first(where: { $0.lane == track.id && $0.source == track.output.name }),
+               let url = s.projectTakes.first(where: { $0.lastPathComponent == record.filename }) {
+                Text("Latest · \(record.plan.seconds) s · seed \(String(record.plan.seed))")
+                HStack {
+                    TakePreview(s: s, url: url)
+                    Button("Add layer") { s.add([url]) }.disabled(s.locked || s.tracks.count == 8 || s.audition != nil)
+                }
+            }
+            if plan.marks.contains(where: \.event) { Divider(); variation }
+        }.controlSize(.small).font(.callout)
     }
 }

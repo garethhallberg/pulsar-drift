@@ -86,6 +86,48 @@ struct Smoke {
         }
         print("Isolated loop preview passed.")
         let dry = Clip(name: "Test", samples: samples)
+        // Reproduce New layer -> narrower crop -> Space with the original still active.
+        do {
+            let editor = Session(startAudio: false)
+            editor.volume = 0
+            editor.tracks = [Track.initial(0, dry)]
+            editor.connect()
+            editor.editingWave = true
+            editor.extract(6000..<36000)
+            editor.waveRange = 12000..<24000
+            editor.toggle()
+            precondition(editor.selected == 1 && editor.audition?.start == 12000)
+            precondition(editor.audition?.end == 24000 && editor.singlePass != nil)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.55))
+            guard !editor.playing && editor.audition == nil && editor.history == 12000 else {
+                throw DriftError("Crop failed to stop after 12000 frames. History \(editor.history)")
+            }
+            precondition(editor.current?.region == Region(6000,36000))
+            editor.toggle()
+            editor.toggle()
+            editor.toggle()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.55))
+            precondition(!editor.playing && editor.error == nil)
+            editor.editingWave = false
+            editor.toggle()
+            precondition(editor.playing && editor.audition == nil)
+            editor.toggle()
+        }
+        precondition(drift_preview_once(host, 0, r, 42))
+        Thread.sleep(forTimeInterval: 0.45)
+        precondition(drift_finished_preview(host) == 42)
+        guard let once = Capture(host, seconds: 1) else { throw DriftError("Missing single pass") }
+        let pass = try Clip.read(once.save(in: folder))
+        // Gain ramps up from zero on rewind. Check polarity throughout and
+        // absolute level only after the mixer has settled.
+        for i in (pass.count-12000)..<pass.count {
+            guard pass.samples[i*2] >= 0 && pass.samples[i*2+1] >= 0 else { throw DriftError("Audio outside crop") }
+        }
+        for i in (pass.count-8000)..<(pass.count-1000) {
+            precondition(abs(pass.samples[i*2]-0.125) < 0.0001)
+            precondition(abs(pass.samples[i*2+1]-0.0625) < 0.0001)
+        }
+        print("New layer, isolated crop, automatic stop, rapid replay and scene transport passed.")
         let changes = Repairs(edits: [Repair(8000..<32000, edgeMS: 5, db: -12)])
         let wet = try changes.render(dry)!
         let pair = Track(id: 0, clip: dry, p: test, repairs: changes, rendered: wet)
@@ -118,6 +160,27 @@ struct Smoke {
         precondition(drift_poll(host, &elapsed, &history, &pk, &positions))
         precondition(before == history && elapsed == 0)
         precondition(drift_listen(host,nil,0))
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let job = ExtensionJob()
+        var plan = ExtensionPlan()
+        plan.seconds = 600
+        plan.preserve = false
+        plan.marks = [SourceMark(0..<24000, event: false)]
+        precondition(drift_play(host,true))
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.075) { job.cancel() }
+        do {
+            _ = try job.render(tracks[0], plan: plan, folder: scratch)
+            preconditionFailure("Expected cancellation")
+        } catch is CancellationError {}
+        precondition(drift_poll(host, &elapsed, &history, &pk, &positions))
+        let during = elapsed
+        Thread.sleep(forTimeInterval: 0.15)
+        precondition(drift_poll(host, &elapsed, &history, &pk, &positions))
+        precondition(elapsed > during && during > 0)
+        precondition(drift_play(host,false))
+        precondition(!FileManager.default.fileExists(atPath: scratch.path))
+        print("Live playback continued through offline extension cancellation.")
         print("Metering and monitor-only library preview passed.")
         print("Processed, matched original, dry and difference monitoring passed.")
         print("Core Audio, stop, capture, 24-bit stereo WAV and reimport passed for \(clip.count) frames.")

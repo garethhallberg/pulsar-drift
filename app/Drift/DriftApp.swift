@@ -58,7 +58,13 @@ struct Studio: View {
                 Image(systemName: "water.waves").font(.largeTitle).foregroundStyle(sea)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(s.title + (s.dirty ? " •" : "")).font(.title2.bold()).lineLimit(1).truncationMode(.middle)
-                    if s.exporting {
+                    if let job = s.extensionJob {
+                        HStack {
+                            Text("Take \(s.extensionStep)/\(s.extensionTotal)")
+                            ProgressView(value: s.extensionProgress).frame(width: 70)
+                            Button("Cancel") { job.cancel() }.controlSize(.small)
+                        }
+                    } else if s.exporting {
                         Text("Rendering WAV…").foregroundStyle(sea)
                     } else if let url = s.lastExport, s.projectTask == nil && !s.busy {
                         Button("Show exported WAV") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -90,10 +96,12 @@ struct Studio: View {
                 Button {
                     s.toggle()
                 } label: {
-                    Label(s.playing ? "Stop" : "Play", systemImage: s.playing ? "stop.fill" : "play.fill").frame(width: 74)
+                    Label(s.playing ? "Stop" : (s.editingWave ? "Play selection" : "Play"),
+                          systemImage: s.playing ? "stop.fill" : "play.fill")
+                        .frame(width: s.editingWave ? 132 : 74)
                 }
                 .buttonStyle(.borderedProminent).tint(sea).foregroundStyle(ink)
-                .keyboardShortcut(.space, modifiers: []).disabled(s.tracks.isEmpty || !s.ready)
+                .keyboardShortcut(.space, modifiers: []).disabled(s.tracks.isEmpty || !s.ready || (s.editingWave && s.busy && !s.playing))
             }.controlSize(.large).padding(20)
             Divider()
             HStack(spacing: 0) {
@@ -158,6 +166,7 @@ struct Studio: View {
                         Image(systemName: "folder.fill").foregroundStyle(sea).help("Included in this project")
                     }
                     Spacer()
+                    TakePreview(s: s, url: url)
                     Button("Add layer") { s.add([url]) }.disabled(s.busy || s.tracks.count == 8 || s.audition != nil)
                     Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 }
@@ -264,7 +273,10 @@ struct Inspector: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(track.clip.name).font(.title3.bold()).lineLimit(1).foregroundStyle(colours[track.id])
             if !s.editingWave {
-                Button { s.editingWave = true } label: { Label("Edit waveform", systemImage: "waveform") }
+                HStack {
+                    Button { s.editingWave = true } label: { Label("Edit waveform", systemImage: "waveform") }
+                    Button("Extend…") { s.openExtend = true; s.editingWave = true }
+                }
             }
             Picker("Playback", selection: binding(\.mode)) {
                 Text("Loop").tag(UInt32(0))

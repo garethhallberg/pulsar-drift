@@ -33,7 +33,24 @@ extern "C" fn drift_preview(h: Option<&mut Host>, i: u32, r: drift_engine::Regio
     (i as usize) < LANES
         && r.end > 0
         && r.valid(RATE * 600)
-        && h.is_some_and(|h| h.send(Command::Preview(i as usize, r)))
+        && h.is_some_and(|h| h.send(Command::Preview(i as usize, r, 0)))
+}
+#[no_mangle]
+extern "C" fn drift_preview_once(
+    h: Option<&mut Host>,
+    i: u32,
+    r: drift_engine::Region,
+    token: u64,
+) -> bool {
+    token != 0
+        && (i as usize) < LANES
+        && r.end > 0
+        && r.valid(RATE * 600)
+        && h.is_some_and(|h| h.send(Command::Preview(i as usize, r, token)))
+}
+#[no_mangle]
+extern "C" fn drift_finished_preview(h: Option<&Host>) -> u64 {
+    h.map_or(0, |h| h.status.finished_preview.load(Relaxed))
 }
 #[no_mangle]
 extern "C" fn drift_mix(h: Option<&mut Host>, monitor: f32, wind: f32) -> bool {
@@ -296,4 +313,60 @@ unsafe extern "C" fn drift_levels(host: Option<&mut Host>, meters: *mut f32) -> 
         *meters.add(i) = f32::from_bits(m.swap(0, Relaxed));
     }
     h.status.listening.load(Relaxed)
+}
+
+use drift_engine::extend::{self, Job, Mark, Plan};
+#[no_mangle]
+extern "C" fn drift_job_new() -> *mut Job {
+    Box::into_raw(Box::default())
+}
+#[no_mangle]
+unsafe extern "C" fn drift_job_free(job: *mut Job) {
+    if !job.is_null() {
+        drop(Box::from_raw(job))
+    }
+}
+#[no_mangle]
+extern "C" fn drift_job_cancel(job: &Job) {
+    job.cancelled.store(true, Relaxed)
+}
+#[no_mangle]
+extern "C" fn drift_job_progress(job: &Job) -> u32 {
+    job.progress.load(Relaxed)
+}
+#[no_mangle]
+unsafe extern "C" fn drift_extend(
+    job: &Job,
+    src: *const Frame,
+    n: u32,
+    out: *mut Frame,
+    len: u32,
+    marks: *const Mark,
+    count: u32,
+    p: Plan,
+) -> u32 {
+    if src.is_null()
+        || out.is_null()
+        || marks.is_null()
+        || count > 256
+        || n as usize > 600 * RATE
+        || len as usize > 600 * RATE
+    {
+        return 1;
+    }
+    match extend::render(
+        slice::from_raw_parts(src, n as usize),
+        slice::from_raw_parts_mut(out, len as usize),
+        slice::from_raw_parts(marks, count as usize),
+        p,
+        job,
+    ) {
+        Ok(()) => 0,
+        Err(e) => e as u32,
+    }
+}
+
+#[no_mangle]
+extern "C" fn drift_job_cancelled(job: &Job) -> bool {
+    job.cancelled.load(Relaxed)
 }

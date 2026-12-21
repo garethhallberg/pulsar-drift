@@ -54,6 +54,7 @@ private struct Layer: Codable {
     let frames: Int
     let region: Region?
     let repairs: Repairs?
+    let plan: ExtensionPlan?
     let gain, pan, speed, distance, minWait, maxWait, wind: Float
     let mode, mute, solo, seed: UInt32
 
@@ -63,6 +64,7 @@ private struct Layer: Codable {
         self.media = media
         frames = t.clip.count
         region = t.region
+        plan = t.plan
         repairs = t.repairs.isEmpty ? nil : t.repairs
         let p = t.p
         gain = p.gain
@@ -79,7 +81,7 @@ private struct Layer: Codable {
     }
 
     func parameters() throws -> DriftParams {
-        guard region?.valid(frames) != false, (0..<8).contains(id), (8...28_800_000).contains(frames),
+        guard plan?.valid(frames: frames) != false, region?.valid(frames) != false, (0..<8).contains(id), (8...28_800_000).contains(frames),
               (0...1.5).contains(gain), (-1...1).contains(pan), (0.25...2).contains(speed),
               (0...1).contains(distance), (-1...1).contains(wind),
               minWait >= 0, minWait <= 119, maxWait >= 0.1, minWait < maxWait, maxWait <= 120,
@@ -98,6 +100,7 @@ private struct Manifest: Codable {
     let selected: Int
     let wind, monitor: Float
     let takes: [String]
+    let extensions: [ExtensionRecord]?
 }
 
 struct Project {
@@ -106,6 +109,7 @@ struct Project {
     var wind: Float = 0.5
     var monitor: Float = 0.5
     var takes: [URL] = []
+    var extensions: [ExtensionRecord] = []
 
     private static func file(_ name: String, in directory: URL) throws -> URL {
         guard !name.isEmpty, !name.contains("/"), !name.contains("\0"), name != ".", name != ".." else {
@@ -124,7 +128,7 @@ struct Project {
         let manifest = try file("Project.json", in: url)
         let data = try Data(contentsOf: manifest)
         let m = try JSONDecoder().decode(Manifest.self, from: data)
-        guard (1...4).contains(m.version) else { throw DriftError("Unsupported Drift project version \(m.version).") }
+        guard (1...5).contains(m.version) else { throw DriftError("Unsupported Drift project version \(m.version).") }
         guard m.layers.count <= 8, Set(m.layers.map(\.id)).count == m.layers.count,
               (0...1).contains(m.wind), (0...1).contains(m.monitor),
               m.layers.isEmpty || m.layers.contains(where: { $0.id == m.selected }),
@@ -146,10 +150,10 @@ struct Project {
                 guard clip.count == layer.frames else { throw DriftError("Unexpected length for \(layer.name).") }
             }
             let settings = layer.repairs ?? Repairs()
-            return Track(id: layer.id, clip: clip, p: p, repairs: settings, rendered: try settings.render(clip))
+            return Track(id: layer.id, clip: clip, p: p, repairs: settings, rendered: try settings.render(clip), plan: layer.plan ?? ExtensionPlan())
         }
         let takes = try m.takes.map { try file($0, in: url) }
-        return Project(tracks: tracks, selected: m.selected, wind: m.wind, monitor: m.monitor, takes: takes)
+        return Project(tracks: tracks, selected: m.selected, wind: m.wind, monitor: m.monitor, takes: takes, extensions: m.extensions ?? [])
     }
 
     // Stage next to the destination. A failed encode, copy or validation leaves
@@ -176,7 +180,7 @@ struct Project {
             try fm.copyItem(at: take, to: staging.appendingPathComponent(name))
             return name
         }
-        let m = Manifest(version: 4, layers: layers, selected: selected, wind: wind, monitor: monitor, takes: names)
+        let m = Manifest(version: 5, layers: layers, selected: selected, wind: wind, monitor: monitor, takes: names, extensions: extensions)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(m).write(to: staging.appendingPathComponent("Project.json"))

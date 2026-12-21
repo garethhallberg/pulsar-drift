@@ -16,6 +16,8 @@ typedef struct {
 DriftHost *drift_open(char *error);
 void drift_close(DriftHost *);
 bool drift_play(DriftHost *, bool);
+bool drift_preview_once(DriftHost *, uint32_t lane, DriftRegion, uint64_t token);
+uint64_t drift_finished_preview(const DriftHost *);
 bool drift_preview(DriftHost *, uint32_t lane, DriftRegion);
 bool drift_mix(DriftHost *, float monitor, float wind);
 bool drift_edit(DriftHost *, uint32_t lane, DriftParams);
@@ -40,4 +42,17 @@ bool drift_render_block(DriftRender *, int32_t lane, bool bake, float *left, flo
 void drift_render_free(DriftRender *);
 bool drift_listen(DriftHost *, const float *, uint32_t frames);
 bool drift_levels(DriftHost *, float *meters8);
+// One worker owns the buffers. Only progress and cancellation may run concurrently.
+typedef struct DriftJob DriftJob;
+typedef struct { uint32_t start, end, event; } DriftMark;
+typedef struct {
+    uint32_t start, end, seed, preserve, wrap;
+    float min_wait, max_wait, db, pan, rate;
+} DriftPlan;
+DriftJob *drift_job_new(void);
+void drift_job_free(DriftJob *);
+void drift_job_cancel(const DriftJob *);
+bool drift_job_cancelled(const DriftJob *);
+uint32_t drift_job_progress(const DriftJob *);
+uint32_t drift_extend(const DriftJob *, const float *src, uint32_t n, float *out, uint32_t len, const DriftMark *, uint32_t count, DriftPlan);
 #endif

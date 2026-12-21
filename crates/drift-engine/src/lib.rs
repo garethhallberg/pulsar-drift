@@ -1,3 +1,4 @@
+pub mod extend;
 pub mod repair;
 use pulsar_dsp::smooth::Smoothed;
 

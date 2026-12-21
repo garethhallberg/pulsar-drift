@@ -18,11 +18,14 @@ Use an Apple Silicon Mac, macOS 14 or newer, Xcode and Rust with Cargo. Keep the
 
 ## Waveform editing
 
+[Crop a sample step by step](docs/cropping-a-sample.md) covers selection, listening, fades, trimming and saving a separate WAV.
+
 Open the waveform button on a layer or choose **Edit waveform** in its inspector. For a captured take, use **Add layer** first. The two traces show left and right channels in original source time. Trimmed audio stays visible at reduced brightness.
 
 - Drag across the source to select audio, then drag either boundary to adjust. Fit selection zooms to the marked frames. Use the magnifiers and scroll slider to navigate.
-- Stop scene playback and click **Loop selection** to hear the selected layer in isolation. This temporarily bypasses mute, solo and event waits. The audition goes through the master capture buffer. Stop the loop to restore scene playback settings.
-- **Trim** sets the layer’s playback boundaries. Reverse and the fade sliders affect the playback region. Reverse swaps the playback direction while keeping the original timeline. Fades follow the playback direction.
+- Opening the waveform editor stops scene playback. Click inside the selection to move its start, then press **Space** or **Play selection** to hear just that range once. Press Space again to stop early. **Loop selection** repeats the range with the loop crossfade. Both auditions bypass mute, solo and event waits and feed the master capture buffer.
+- Return to **Layers** to play the full scene. A new layer and its original are both in the mix unless muted or soloed.
+- **Trim** sets the layer’s playback boundaries. The orange fade indicators follow the selection and show the fade lengths heard during preview. Adjusting a fade also updates the layer. Selecting audio alone leaves the trim and saved fades unchanged. Reverse swaps the playback direction while keeping the original timeline. Fades follow the playback direction.
 - **New layer** copies the selection into an independent loop with the same source and mix controls. The original layer stays in the mix.
 - Use ⌘Z and ⇧⌘Z for the selected layer’s waveform edits. Reset trim restores the entire source without fades or reverse. Undo history is per session. Save stores the edits without modifying the recording.
 
@@ -53,7 +56,18 @@ Press **⌘E** for a stereo WAV. Choose 16-bit or 24-bit PCM or 32-bit float at 
 - **Scene** renders from the start for the specified duration, including the layer mixer, mute, solo and seeded event timing. The renderer takes a snapshot and runs independently of playback and capture. Monitor volume is excluded.
 - Choose **Save in sample library** to keep a named WAV with waveform, location, tags, date and favourite status in `~/Music/Pulsar Drift/Samples`. Use **⌘L** to search, filter favourites and audition through the monitor without recording the preview into history. Drag a sample to the layers or click **+**. Samples used as layers travel with the project.
 
-Version 0.5 reads 0.2–0.4 projects. Saving writes version 4 of the project format. Use Save As to keep a copy for older builds.
+## Extend a recording
+
+1. Select a layer and click **Extend…**. To extend a scene, export it as a WAV and add that file as a layer first.
+2. Drag across steady sound and click **+ Background**. Mark cars, voices and other distinctive sounds with **+ Event**, leaving a little ambience at each end for the fades. Events are excluded from the background even when the marks overlap. Leave at least half a second of uninterrupted bed inside the playback region.
+3. Choose a total length from 1 to 600 seconds. **Preserve opening** includes the repaired playback region at its original speed, before fades, reverse and mix. Its final 100 ms (yellow) crossfade into the bed. Allow at least half a second for new audio. Turn preservation off to start with a newly assembled bed.
+4. Set the seed and the ranges for event waits, attenuation, pan and speed. Waits run from the end of one event to the start of the next. Only whole events that fit are scheduled. **Four consecutive seeds** renders four variations in order.
+5. Click **Render take**. The scene can keep playing. Cancel stops the current job and keeps completed takes. **Prepare loop** blends the tail towards the opening at the chosen duration. Check the seam with **Join ×3** before using it.
+6. Listen to the latest result in Extend or compare the batch under **Layers → Saved takes**. **Add layer** loads the WAV. A prepared loop added from the project uses zero extra loop overlap.
+
+Renders are 48 kHz stereo 32-bit float WAVs in `~/Music/Pulsar Drift/Takes`. Saving a project includes its takes, source marks and render settings. Reuse the same audio, marks, settings and seed to reproduce a take. Extension runs locally using recorded material. AI continuation is unavailable.
+
+Version 0.6 reads 0.2–0.5 projects. Saving writes version 5 of the project format. Use Save As to keep a copy for older builds.
 
 ## Projects
 
@@ -63,12 +77,10 @@ Each .drift package contains a versioned JSON manifest, copies of the original r
 
 The takes list also shows the Mac’s local WAV library. A folder symbol marks project takes. Other local recordings only travel with the project if used in a layer. WAVs in Music remain available after discarding a scene. Use File → Reconnect Audio after changing output devices.
 
-Procedural extension and optional AI are future work.
-
 ## Checks
 
-- `cargo test --locked --release` tests repairs, the mixer and rolling history without a device.
-- `tools/test-project.sh` checks standalone packages, original recordings, saves, moves and failure recovery in a temporary folder.
+- `cargo test --locked --release` tests procedural extension, repairs, the mixer and rolling history without a device.
+- `tools/test-project.sh` checks extension duration, seeds, batches, standalone packages, original recordings, saves, moves and failure recovery in a temporary folder.
 - `tools/smoke.sh` runs a muted Core Audio session through the Swift bridge, captures after stop, verifies the WAV and imports it again. It needs a stereo output device.
 - Format Drift sources with `rustfmt --edition 2021 crates/*/src/lib.rs`.
 

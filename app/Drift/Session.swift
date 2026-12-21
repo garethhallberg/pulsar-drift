@@ -7,6 +7,7 @@ struct Track: Identifiable {
     var p: DriftParams
     var repairs = Repairs()
     var rendered: Clip?
+    var plan = ExtensionPlan()
     var region: Region { Region(p.region, frames: clip.count) }
     static func initial(_ i: Int, _ clip: Clip, demo: Bool = false) -> Track {
         var params = DriftParams(gain: 0.55, pan: 0, speed: 1, distance: 0, min_wait: 8, max_wait: 22,
@@ -23,6 +24,12 @@ struct Track: Identifiable {
 }
 
 final class Session: ObservableObject {
+    @Published var extensionJob: ExtensionJob?
+    @Published var extensions = [ExtensionRecord]()
+    @Published var extensionStep = 0
+    @Published var extensionTotal = 0
+    @Published var extensionProgress = 0.0
+    @Published var openExtend = false
     @Published var showExport = false
     @Published var exporting = false
     @Published var lastExport: URL?
@@ -39,6 +46,8 @@ final class Session: ObservableObject {
     @Published var levelMatch = false
     private var ratio: Float = 1
     @Published var audition: Region?
+    private var previewSerial: UInt64 = 0
+    private(set) var singlePass: UInt64?
     @Published var projectID = UUID()
     @Published private var past = [Int: [WaveEdit]]()
     @Published private var future = [Int: [WaveEdit]]()
@@ -60,17 +69,18 @@ final class Session: ObservableObject {
     @Published var dirty = false
     @Published var projectTask: String?
     @Published var projectTakes = [URL]()
-    var locked: Bool { exporting || busy || saving || projectTask != nil }
+    var locked: Bool { extensionJob != nil || exporting || busy || saving || projectTask != nil }
     private var loadingDemo = false
     private var pendingURL: URL?
     private var host: OpaquePointer?
     private var timer: Timer?
-    let folder = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask)[0].appendingPathComponent("Pulsar Drift/Takes")
+    let folder: URL
     var ready: Bool { host != nil }
     var title: String { projectURL?.deletingPathExtension().lastPathComponent ?? defaultTitle }
     private var defaultTitle: String { tracks.isEmpty ? "New soundscape" : tracks.allSatisfy { $0.clip.url == nil } ? "Humber at dusk" : "Field session" }
 
-    init(startAudio: Bool = true) {
+    init(startAudio: Bool = true, takesFolder: URL? = nil) {
+        folder = takesFolder ?? FileManager.default.urls(for: .musicDirectory, in: .userDomainMask)[0].appendingPathComponent("Pulsar Drift/Takes")
         guard startAudio else { return }
         library = Sample.load()
         refresh()
@@ -84,6 +94,8 @@ final class Session: ObservableObject {
         drift_close(host)
         listening = nil
         listenRequest = nil
+        takePreview = nil
+        singlePass = nil
         audition = nil
         playing = false
         history = 0
@@ -107,8 +119,13 @@ final class Session: ObservableObject {
             audition = nil
             return
         }
+        if let token = singlePass, drift_finished_preview(host) == token {
+            singlePass = nil
+            audition = nil
+            playing = false
+        }
         var values = [Float](repeating: 0, count: 8)
-        if !drift_levels(host, &values), listening != nil { listening = nil }
+        if !drift_levels(host, &values), listening != nil { listening = nil; if listenRequest == nil { takePreview = nil } }
         for i in values.indices where meters[i] > 0.0001 { values[i] = max(values[i], meters[i]*0.78) }
         if values != meters { meters = values }
         if h != history { history = h }
@@ -121,7 +138,13 @@ final class Session: ObservableObject {
         return ok
     }
     func toggle() {
+        if editingWave && !playing {
+            guard let t = current else { return }
+            preview(waveRange ?? (t.region.start..<t.region.end), once: true)
+            return
+        }
         if check(drift_play(host, !playing)) {
+            singlePass = nil
             playing.toggle()
             audition = nil
         }
@@ -139,13 +162,19 @@ final class Session: ObservableObject {
         check(drift_compare(host, gains.0, gains.1))
     }
 
-    func preview(_ range: Range<Int>) {
-        guard !playing, !locked, let t = current else { return }
+    func preview(_ range: Range<Int>, once: Bool = false) {
+        guard ready, !playing, !busy, projectTask == nil, let t = current else { return }
+        if takePreview != nil || listening != nil { stopListening() }
         let r = t.region.selecting(range)
         guard r.valid(t.clip.count) else { return }
         func start(_ match: Float) {
             ratio = match
-            if check(drift_preview(host, UInt32(t.id), r.native)) {
+            // Match completion to this press even if Stop and Play arrive in one audio block.
+            previewSerial += 1
+            let accepted = once ? drift_preview_once(host, UInt32(t.id), r.native, previewSerial)
+                                : drift_preview(host, UInt32(t.id), r.native)
+            if check(accepted) {
+                singlePass = once ? previewSerial : nil
                 audition = r
                 playing = true
                 if t.rendered != nil { compare(listen, matched: levelMatch) }
@@ -297,11 +326,18 @@ final class Session: ObservableObject {
         guard !busy, !urls.isEmpty else { return }
         let slots = (0..<8).filter { i in !tracks.contains { $0.id == i } }
         guard urls.count <= slots.count else { error = "Only \(slots.count) of eight layers are free. Remove a layer first."; return }
+        let loops = Set(extensions.filter { $0.plan.wrap }.map(\.filename))
         let names = Dictionary(uniqueKeysWithValues: library.map { ($0.url.path,$0.name) })
         busy = true
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let additions = try zip(slots, urls).map { Track.initial($0.0, try Clip.read($0.1, name: names[$0.1.path])) }
+                let additions = try zip(slots, urls).map { slot, url in
+                    var track = Track.initial(slot, try Clip.read(url, name: names[url.path]))
+                    if loops.contains(url.lastPathComponent) {
+                        track.p.region = DriftRegion(start: 0, end: UInt32(track.clip.count), fade_in: 0, fade_out: 0, reverse: 0, crossfade: 0)
+                    }
+                    return track
+                }
                 DispatchQueue.main.async {
                     for t in additions where self.load(t) { self.tracks.append(t); self.selected = t.id; self.dirty = true }
                     self.busy = false
@@ -311,22 +347,44 @@ final class Session: ObservableObject {
     }
     func stopListening() {
         listenRequest = nil
+        takePreview = nil
         listening = nil
         if ready { check(drift_listen(host,nil,0)) }
     }
 
     func hear(_ sample: Sample) {
-        if listening == sample.id { stopListening(); return }
+        hear(url: sample.url, id: sample.id)
+    }
+    @Published var takePreview: URL?
+    func hear(url: URL, id: UUID = UUID(), seam: Bool = false) {
+        if listening == id || (takePreview == url && !seam) { stopListening(); return }
+        guard ready else { return }
+        takePreview = url
+
         let request = UUID()
         listenRequest = request
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try Clip.read(sample.url) }
+            let result = Result { () -> Clip in
+                let clip = try Clip.read(url)
+                guard seam else { return clip }
+                let edge = min(clip.count/2,48000)*2
+                var cycle = Array(clip.samples.suffix(edge)) + Array(clip.samples.prefix(edge))
+                // Fade the preview boundaries only, leaving the actual join untouched.
+                for i in 0..<min(edge,960) {
+                    let gain = Float(i/2) / 480
+                    cycle[i] *= gain
+                    cycle[cycle.count-1-i] *= gain
+                }
+                return Clip(name: "Loop join",samples: cycle + cycle + cycle)
+            }
             DispatchQueue.main.async {
                 guard self.listenRequest == request else { return }
+                self.listenRequest = nil
                 do {
                     let clip = try result.get()
-                    if self.check(drift_listen(self.host,clip.samples,UInt32(clip.count))) { self.listening = sample.id }
-                } catch { self.error = error.localizedDescription }
+                    if self.check(drift_listen(self.host,clip.samples,UInt32(clip.count))) { self.listening = id }
+                    else { self.takePreview = nil }
+                } catch { self.takePreview = nil; self.error = error.localizedDescription }
             }
         }
     }
@@ -419,6 +477,7 @@ final class Session: ObservableObject {
         tracks = scene.tracks
         selected = scene.selected
         projectTakes = scene.takes
+        extensions = scene.extensions
         projectURL = url
         volume = scene.monitor
         wind = scene.wind
@@ -492,7 +551,7 @@ final class Session: ObservableObject {
             url = chosen
         }
         projectTask = "Saving project…"
-        let scene = Project(tracks: tracks, selected: selected, wind: wind, monitor: volume, takes: projectTakes)
+        let scene = Project(tracks: tracks, selected: selected, wind: wind, monitor: volume, takes: projectTakes, extensions: extensions)
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { try scene.write(to: url) }
             DispatchQueue.main.async {

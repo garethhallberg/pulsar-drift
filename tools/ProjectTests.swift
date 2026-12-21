@@ -22,6 +22,44 @@ struct ProjectTests {
         lane.p = DriftParams(gain: 0.31, pan: -0.43, speed: 1.15, distance: 0.26,
                              min_wait: 2.75, max_wait: 44, wind: -0.3, mode: 1, mute: 1, solo: 1, seed: 5678, region: DriftRegion(start: 103, end: 14250, fade_in: 17, fade_out: 321, reverse: 1, crossfade: 480))
         let demo = Track.initial(3, Clip.demo(3), demo: true)
+        let ten = Clip(name: "Ten seconds", samples: Array(repeating: audio.samples, count: 10).flatMap { $0 })
+        var bed = Track.initial(0, ten)
+        bed.plan.wrap = true
+        bed.plan.marks = [SourceMark(0..<ten.count, event: false), SourceMark(96000..<144000, event: true)]
+        let record = try ExtensionJob().render(bed, plan: bed.plan, folder: root)
+        let extendedURL = root.appendingPathComponent(record.filename)
+        let file = try AVAudioFile(forReading: extendedURL)
+        precondition(file.length == 8_640_000 && file.fileFormat.commonFormat == .pcmFormatFloat32)
+        let firstSecond = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 48000)!
+        try file.read(into: firstSecond)
+        for i in 0..<48000 { precondition(firstSecond.floatChannelData![0][i] == ten.samples[i*2]) }
+        let package = root.appendingPathComponent("Extended.drift")
+        _ = try Project(tracks: [bed], takes: [extendedURL], extensions: [record]).write(to: package)
+        let restored = try Project.read(package)
+        precondition(restored.tracks[0].plan == bed.plan && restored.extensions[0].plan == bed.plan)
+        precondition(restored.takes[0].lastPathComponent == record.filename)
+        let cancelled = ExtensionJob()
+        cancelled.cancel()
+        let unused = root.appendingPathComponent("cancelled")
+        do {
+            _ = try cancelled.render(bed, plan: bed.plan, folder: unused)
+            preconditionFailure("Published a cancelled take")
+        } catch is CancellationError {}
+        precondition(!fm.fileExists(atPath: unused.path))
+        print("Passed 10 s to 180 s stereo extension, opening, project settings and cancellation.")
+        let batch = Session(startAudio: false, takesFolder: root.appendingPathComponent("Batch"))
+        bed.plan.seconds = 12
+        bed.plan.batch = true
+        batch.tracks = [bed]
+        batch.extend()
+        let timeout = Date().addingTimeInterval(15)
+        while batch.locked && Date() < timeout {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(batch.error == nil && batch.projectTakes.count == 4 && batch.extensionProgress == 1)
+        precondition(batch.extensions.map { $0.plan.seed } == [74,73,72,71])
+        precondition(batch.current?.plan.seed == 71 && batch.dirty)
+        print("Passed four-take batch and seed tracking.")
         let session = Session(startAudio: false)
         session.tracks = [lane]
         session.selected = 7

@@ -48,7 +48,7 @@ pub enum Command {
     Compare(Frame),
     Set(usize, Params),
     Play(bool),
-    Preview(usize, drift_engine::Region),
+    Preview(usize, drift_engine::Region, u64),
     Mix(f32, f32),
     Listen(Vec<Frame>),
 }
@@ -57,6 +57,7 @@ pub struct Status {
     pub elapsed: AtomicU64,
     pub peak: AtomicU32,
     pub meters: [AtomicU32; LANES],
+    pub finished_preview: AtomicU64,
     pub listening: AtomicBool,
     pub positions: [AtomicU64; LANES],
     pub failed: AtomicBool,
@@ -68,6 +69,7 @@ impl Default for Status {
             elapsed: 0.into(),
             peak: 0.into(),
             meters: Default::default(),
+            finished_preview: 0.into(),
             listening: false.into(),
             positions: Default::default(),
             failed: false.into(),
@@ -81,6 +83,7 @@ struct Player {
     commands: Consumer<Command>,
     retired: Producer<(Vec<Frame>, Vec<Frame>)>,
     status: Arc<Status>,
+    once: Option<(usize, u64)>,
     playing: bool,
     volume: f32,
     target: f32,
@@ -91,6 +94,18 @@ struct Player {
     next: Frame,
 }
 impl Player {
+    fn stop(&mut self) {
+        self.once = None;
+        self.playing = false;
+        self.mixer.stop_preview();
+        self.elapsed = 0;
+        self.phase = 1.;
+        self.next = [0.; 2];
+        self.previous = [0.; 2];
+        for lane in &mut self.mixer.lanes {
+            lane.rewind();
+        }
+    }
     fn commands(&mut self) {
         // Each command can retire at most one allocation. Leave pending commands
         // queued if the control thread hasn't collected old sources yet.
@@ -107,6 +122,10 @@ impl Player {
                 }
                 Command::Compare(weights) => self.mixer.compare(weights),
                 Command::Load(i, a, original, p) => {
+                    if let Some((_, token)) = self.once {
+                        self.stop();
+                        self.status.finished_preview.store(token, Relaxed);
+                    }
                     self.mixer.stop_preview();
                     let lane = &mut self.mixer.lanes[i];
                     if !p.region.valid(a.len())
@@ -134,22 +153,22 @@ impl Player {
                         lane.rewind()
                     }
                 }
-                Command::Preview(i, r) => {
+                Command::Preview(i, r, token) => {
+                    self.stop();
+                    if !r.valid(self.mixer.lanes[i].audio.len()) {
+                        self.status.finished_preview.store(token, Relaxed);
+                        continue;
+                    }
                     self.mixer.preview(i, r);
+                    if token != 0 {
+                        self.mixer.lanes[i].params.mode = 2;
+                        self.once = Some((i, token));
+                    }
                     self.playing = true;
                 }
                 Command::Play(on) => {
-                    self.mixer.stop_preview();
+                    self.stop();
                     self.playing = on;
-                    if !on {
-                        self.elapsed = 0;
-                        self.phase = 1.;
-                        self.next = [0.; 2];
-                        self.previous = [0.; 2];
-                        for l in &mut self.mixer.lanes {
-                            l.rewind()
-                        }
-                    }
                 }
                 Command::Mix(volume, wind) => {
                     self.target = volume;
@@ -164,8 +183,15 @@ impl Player {
         let mut peak = 0f32;
         data.fill(0.);
         if self.playing {
-            for frame in data.chunks_exact_mut(channels) {
+            'audio: for frame in data.chunks_exact_mut(channels) {
                 while self.phase >= 1. {
+                    if let Some((id, token)) = self.once {
+                        if self.mixer.lanes[id].wait == usize::MAX {
+                            self.stop();
+                            self.status.finished_preview.store(token, Relaxed);
+                            break 'audio;
+                        }
+                    }
                     self.previous = self.next;
                     self.next = self.mixer.tick();
                     self.status.history.push(self.total, self.next);
@@ -247,6 +273,7 @@ impl Host {
             commands,
             retired: back,
             status: status.clone(),
+            once: None,
             playing: false,
             volume: 0.,
             target: 0.5,
@@ -295,6 +322,7 @@ mod tests {
             commands,
             retired,
             status: status.clone(),
+            once: None,
             playing: true,
             volume: 0.,
             target: 0.,
