@@ -10,7 +10,7 @@ struct ExportPanel: View {
         self.s = s
         let selection = s.editingWave && s.waveRange != nil
         _options = State(initialValue: ExportOptions(scope: selection ? .selection : .layer))
-        _item = State(initialValue: Sample(name: s.current?.clip.name ?? s.title))
+        _item = State(initialValue: Sample(name: s.current?.name ?? s.title))
     }
 
     var body: some View {
@@ -33,7 +33,7 @@ struct ExportPanel: View {
                 Text("From the start, including mix settings and seeded events. Up to 600 seconds.")
                     .foregroundStyle(.secondary)
             } else if let track = s.current {
-                Text(track.clip.name).lineLimit(1)
+                Text(track.name).lineLimit(1)
                 Toggle("Bake loop crossfade into WAV", isOn: $options.bakeLoop)
                 Text(options.bakeLoop ? "Exports one cycle, shortened by the overlap." : "One pass with speed, direction and fades, before mixer controls.")
                     .foregroundStyle(.secondary)

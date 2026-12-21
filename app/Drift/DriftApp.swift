@@ -36,12 +36,30 @@ struct DriftApp: App {
                 Button("Redo Waveform Edit") { session.redoRegion() }
                     .keyboardShortcut("z", modifiers: [.command,.shift]).disabled(!session.canRedo)
             }
+            CommandGroup(replacing: .help) {
+                Button("Pulsar Drift Tutorials") { openWindow(id: "tutorials") }
+                    .keyboardShortcut("?", modifiers: .command)
+            }
+            CommandMenu("Selection") {
+                Button("Move Start Earlier") { session.nudge(start: true, frames: -1) }
+                    .keyboardShortcut(.leftArrow, modifiers: [.control, .option]).disabled(!session.canNudge)
+                Button("Move Start Later") { session.nudge(start: true, frames: 1) }
+                    .keyboardShortcut(.rightArrow, modifiers: [.control, .option]).disabled(!session.canNudge)
+                Button("Move End Earlier") { session.nudge(start: false, frames: -1) }
+                    .keyboardShortcut(.leftArrow, modifiers: [.control, .option, .shift]).disabled(!session.canNudge)
+                Button("Move End Later") { session.nudge(start: false, frames: 1) }
+                    .keyboardShortcut(.rightArrow, modifiers: [.control, .option, .shift]).disabled(!session.canNudge)
+            }
             CommandGroup(replacing: .saveItem) {
                 Button("Save") { session.save() }.keyboardShortcut("s").disabled(session.locked || session.audition != nil)
                 Button("Save As…") { session.save(asCopy: true) }
                     .keyboardShortcut("s", modifiers: [.command, .shift]).disabled(session.locked || session.audition != nil)
             }
         }
+        Window("Pulsar Drift Tutorials", id: "tutorials") {
+            Tutorials().preferredColorScheme(.dark)
+        }
+        .defaultSize(width: 600, height: 510)
     }
 }
 
@@ -96,7 +114,7 @@ struct Studio: View {
                 Button {
                     s.toggle()
                 } label: {
-                    Label(s.playing ? "Stop" : (s.editingWave ? "Play selection" : "Play"),
+                    Label(s.playing ? "Stop" : (s.editingWave ? (s.cue == nil ? "Play selection" : "Play from cue") : "Play"),
                           systemImage: s.playing ? "stop.fill" : "play.fill")
                         .frame(width: s.editingWave ? 132 : 74)
                 }
@@ -210,7 +228,7 @@ struct LaneView: View {
         let active = s.selected == track.id
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 7) {
-                Text(track.clip.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                Text(track.name).font(.headline).lineLimit(1).truncationMode(.middle)
                 let mode = ["Loop","Event","Once"][Int(track.p.mode)]
                 Text(String(format: "%@  ·  %.1f s", mode, Double(track.region.length)/48000))
                     .font(.callout).foregroundStyle(.secondary)
@@ -254,6 +272,8 @@ struct LaneView: View {
 }
 
 struct Inspector: View {
+    @State private var renaming = false
+    @State private var proposedName = ""
     @ObservedObject var s: Session
     let track: Track
     func binding<T>(_ key: WritableKeyPath<DriftParams,T>) -> Binding<T> {
@@ -271,7 +291,19 @@ struct Inspector: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(track.clip.name).font(.title3.bold()).lineLimit(1).foregroundStyle(colours[track.id])
+            Text(track.name).font(.title3.bold()).lineLimit(1).foregroundStyle(colours[track.id])
+            HStack {
+                Button("Rename…") { proposedName = track.name; renaming = true }
+                    .disabled(s.locked)
+                Button("Duplicate") { s.duplicate(track.id) }
+                    .disabled(s.locked || s.playing || s.tracks.count >= 8)
+            }
+            .alert("Rename layer", isPresented: $renaming) {
+                TextField("Layer name", text: $proposedName)
+                Button("Cancel", role: .cancel) {}
+                Button("Rename") { s.rename(track.id, to: proposedName) }
+                    .disabled(proposedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
             if !s.editingWave {
                 HStack {
                     Button { s.editingWave = true } label: { Label("Edit waveform", systemImage: "waveform") }

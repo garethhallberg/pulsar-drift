@@ -60,6 +60,29 @@ struct ProjectTests {
         precondition(batch.extensions.map { $0.plan.seed } == [74,73,72,71])
         precondition(batch.current?.plan.seed == 71 && batch.dirty)
         print("Passed four-take batch and seed tracking.")
+        let editing = Session(startAudio: false)
+        editing.tracks = [lane]
+        editing.selected = lane.id
+        editing.rename(lane.id, to: "  Dock  ")
+        editing.duplicate(lane.id)
+        precondition(editing.current?.name == "Dock copy" && editing.current?.region == lane.region)
+        precondition(editing.current?.p.seed == lane.p.seed && editing.current?.p.gain == lane.p.gain)
+        editing.editingWave = true
+        editing.waveRange = 1000..<2000
+        editing.cue = 1500
+        editing.nudge(start: true, frames: -1)
+        editing.nudge(start: false, frames: 1)
+        precondition(editing.waveRange == 999..<2001 && editing.cue == nil)
+        editing.nudge(start: true, frames: 2000)
+        precondition(editing.waveRange == 1993..<2001)
+        editing.apply(Region(300,900))
+        precondition(editing.tracks[0].region == lane.region)
+        let twins = root.appendingPathComponent("Copies.drift")
+        _ = try Project(tracks: editing.tracks, selected: editing.selected).write(to: twins)
+        let copies = try Project.read(twins)
+        precondition(copies.tracks.map { $0.name } == ["Dock", "Dock copy"])
+        precondition(copies.tracks[1].clip.name == lane.clip.name && copies.tracks[1].region == Region(300,900))
+        print("Passed duplicate, independent crop, frame nudges and saved layer names.")
         let session = Session(startAudio: false)
         session.tracks = [lane]
         session.selected = 7

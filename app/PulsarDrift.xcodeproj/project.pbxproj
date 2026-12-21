@@ -16,6 +16,7 @@
 		7F3C8445DDCB9A9C024861B8 /* Repair.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74748F7FAD8C860662D68BF4 /* Repair.swift */; };
 		8E78EAE672F9C54A6AF2B2DF /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A65F632B7C1C18AEDD7857D /* Library.swift */; };
 		DC1CA902395DDDA3DFCDACF2 /* Project.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E0EAC8FC20ECEAA43D15951 /* Project.swift */; };
+		EB5D3890D9BFE395FFF847CE /* Tutorials.swift in Sources */ = {isa = PBXBuildFile; fileRef = 764855D3FD0220861EF7F0F3 /* Tutorials.swift */; };
 		EC627E78234787F07446831C /* Drift.icns in Resources */ = {isa = PBXBuildFile; fileRef = 9194D1608081293410E3E964 /* Drift.icns */; };
 /* End PBXBuildFile section */
 
@@ -28,6 +29,7 @@
 		612E69814FAB61C430D0BC49 /* Export.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Export.swift; sourceTree = "<group>"; };
 		715A258D37FD5B132D742BDF /* DriftApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriftApp.swift; sourceTree = "<group>"; };
 		74748F7FAD8C860662D68BF4 /* Repair.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Repair.swift; sourceTree = "<group>"; };
+		764855D3FD0220861EF7F0F3 /* Tutorials.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tutorials.swift; sourceTree = "<group>"; };
 		9194D1608081293410E3E964 /* Drift.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = Drift.icns; sourceTree = "<group>"; };
 		B2C8036E27B22F2D67478BC6 /* Session.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Session.swift; sourceTree = "<group>"; };
 		FC52AA744457F6EC9B5DFA4B /* Media.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Media.swift; sourceTree = "<group>"; };
@@ -54,6 +56,7 @@
 				2E0EAC8FC20ECEAA43D15951 /* Project.swift */,
 				74748F7FAD8C860662D68BF4 /* Repair.swift */,
 				B2C8036E27B22F2D67478BC6 /* Session.swift */,
+				764855D3FD0220861EF7F0F3 /* Tutorials.swift */,
 				39D249DAF68BA2313F6F629D /* Waveform.swift */,
 			);
 			path = Drift;
@@ -160,6 +163,7 @@
 				DC1CA902395DDDA3DFCDACF2 /* Project.swift in Sources */,
 				7F3C8445DDCB9A9C024861B8 /* Repair.swift in Sources */,
 				0121F1CB93034D2BCCFA5264 /* Session.swift in Sources */,
+				EB5D3890D9BFE395FFF847CE /* Tutorials.swift in Sources */,
 				7E16CF6ACA24D7110A0C390D /* Waveform.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -174,7 +178,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "-";
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 7;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
@@ -183,7 +187,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.6;
+				MARKETING_VERSION = 0.7;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"$(SRCROOT)/../target/release/libdrift_ffi.a",
@@ -272,7 +276,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "-";
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 7;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
@@ -281,7 +285,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.6;
+				MARKETING_VERSION = 0.7;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"$(SRCROOT)/../target/release/libdrift_ffi.a",

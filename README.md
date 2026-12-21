@@ -2,6 +2,8 @@
 
 Native macOS soundscape sketchpad for Sunk Island. Build and save layered scenes, play them live and capture moments as WAVs.
 
+See the [roadmap](ROADMAP.md) for release milestones, outstanding checks and the next build.
+
 ## Run
 
 Open [PulsarDrift.xcodeproj](app/PulsarDrift.xcodeproj) and run PulsarDrift on My Mac, or build from the repository root with `tools/build.sh`. The latter puts the app in `build/Build/Products/Release/Pulsar Drift.app`.
@@ -18,14 +20,20 @@ Use an Apple Silicon Mac, macOS 14 or newer, Xcode and Rust with Cargo. Keep the
 
 ## Waveform editing
 
+Open **Help → Pulsar Drift Tutorials** for a separate guide window covering crops, layers, extension and export.
+
+- Use **Rename** to change a layer label without renaming its source. **Duplicate** copies the full layer including mix settings, repairs and extension marks. If both layers play, their levels add together.
+- The editor remembers zoom, scroll position, selection and cue for each layer while the project stays open.
+- In the **Selection** menu use **⌃⌥←** or **⌃⌥→** to nudge the start by one frame. Hold Shift as well for the end. Drag the orange circles for fades.
+
 [Crop a sample step by step](docs/cropping-a-sample.md) covers selection, listening, fades, trimming and saving a separate WAV.
 
 Open the waveform button on a layer or choose **Edit waveform** in its inspector. For a captured take, use **Add layer** first. The two traces show left and right channels in original source time. Trimmed audio stays visible at reduced brightness.
 
 - Drag across the source to select audio, then drag either boundary to adjust. Fit selection zooms to the marked frames. Use the magnifiers and scroll slider to navigate.
-- Opening the waveform editor stops scene playback. Click inside the selection to move its start, then press **Space** or **Play selection** to hear just that range once. Press Space again to stop early. **Loop selection** repeats the range with the loop crossfade. Both auditions bypass mute, solo and event waits and feed the master capture buffer.
+- Opening the waveform editor stops scene playback. Press **Space** or **Play selection** to hear just that range once. Click to place a white playhead without changing the crop. Space now plays from the cue to the selection boundary, or to the playback region or source boundary if outside the selection. Clear it with the × beside its time. Press Space again to stop early. **Loop selection** repeats the range with the loop crossfade. Both auditions bypass mute, solo and event waits and feed the master capture buffer.
 - Return to **Layers** to play the full scene. A new layer and its original are both in the mix unless muted or soloed.
-- **Trim** sets the layer’s playback boundaries. The orange fade indicators follow the selection and show the fade lengths heard during preview. Adjusting a fade also updates the layer. Selecting audio alone leaves the trim and saved fades unchanged. Reverse swaps the playback direction while keeping the original timeline. Fades follow the playback direction.
+- **Crop to selection** sets the layer’s playback boundaries. The orange fade indicators follow the selection and show the fade lengths heard during preview. Adjusting a fade also updates the layer. Selecting audio alone leaves the trim and saved fades unchanged. Reverse swaps the playback direction while keeping the original timeline. Fades follow the playback direction.
 - **New layer** copies the selection into an independent loop with the same source and mix controls. The original layer stays in the mix.
 - Use ⌘Z and ⇧⌘Z for the selected layer’s waveform edits. Reset trim restores the entire source without fades or reverse. Undo history is per session. Save stores the edits without modifying the recording.
 
@@ -67,7 +75,7 @@ Press **⌘E** for a stereo WAV. Choose 16-bit or 24-bit PCM or 32-bit float at 
 
 Renders are 48 kHz stereo 32-bit float WAVs in `~/Music/Pulsar Drift/Takes`. Saving a project includes its takes, source marks and render settings. Reuse the same audio, marks, settings and seed to reproduce a take. Extension runs locally using recorded material. AI continuation is unavailable.
 
-Version 0.6 reads 0.2–0.5 projects. Saving writes version 5 of the project format. Use Save As to keep a copy for older builds.
+Version 0.7 reads 0.2–0.6 projects. Saving writes version 5 of the project format. Use Save As to keep a copy for older builds.
 
 ## Projects
 

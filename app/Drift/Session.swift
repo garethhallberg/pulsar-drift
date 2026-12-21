@@ -8,6 +8,8 @@ struct Track: Identifiable {
     var repairs = Repairs()
     var rendered: Clip?
     var plan = ExtensionPlan()
+    var label: String?
+    var name: String { label ?? clip.name }
     var region: Region { Region(p.region, frames: clip.count) }
     static func initial(_ i: Int, _ clip: Clip, demo: Bool = false) -> Track {
         var params = DriftParams(gain: 0.55, pan: 0, speed: 1, distance: 0, min_wait: 8, max_wait: 22,
@@ -23,7 +25,54 @@ struct Track: Identifiable {
     }
 }
 
+struct WaveViewState {
+    var selection: Range<Int>
+    var offset: Int
+    var span: Int
+    var cue: Int?
+}
+
 final class Session: ObservableObject {
+    var waveViews = [Int: WaveViewState]()
+    @Published var cue: Int?
+    var canNudge: Bool { editingWave && !playing && !locked && waveRange != nil && !showExport }
+
+    func nudge(start: Bool, frames: Int) {
+        guard canNudge, let r = waveRange, let track = current else { return }
+        cue = nil
+        if start {
+            waveRange = min(max(0,r.lowerBound+frames),r.upperBound-8)..<r.upperBound
+        } else {
+            waveRange = r.lowerBound..<max(r.lowerBound+8,min(track.clip.count,r.upperBound+frames))
+        }
+    }
+
+    func rename(_ id: Int, to value: String) {
+        let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !locked, !name.isEmpty, let i = tracks.firstIndex(where: { $0.id == id }),
+              tracks[i].name != name else { return }
+        tracks[i].label = name
+        dirty = true
+    }
+
+    func duplicate(_ id: Int) {
+        guard !locked, !playing, let t = tracks.first(where: { $0.id == id }),
+              let slot = (0..<8).first(where: { i in !tracks.contains { $0.id == i } }) else { return }
+        let base = t.name + " copy"
+        var name = base
+        var number = 2
+        while tracks.contains(where: { $0.name == name }) {
+            name = base + " " + String(number)
+            number += 1
+        }
+        let copy = Track(id: slot, clip: t.clip, p: t.p, repairs: t.repairs, rendered: t.rendered,
+                         plan: t.plan, label: name)
+        guard load(copy) else { return }
+        tracks.append(copy)
+        selected = slot
+        dirty = true
+    }
+
     @Published var extensionJob: ExtensionJob?
     @Published var extensions = [ExtensionRecord]()
     @Published var extensionStep = 0
@@ -140,7 +189,17 @@ final class Session: ObservableObject {
     func toggle() {
         if editingWave && !playing {
             guard let t = current else { return }
-            preview(waveRange ?? (t.region.start..<t.region.end), once: true)
+            let selection = waveRange ?? (t.region.start..<t.region.end)
+            if let frame = cue {
+                let bounds = selection.contains(frame) ? selection :
+                    ((t.region.start..<t.region.end).contains(frame) ? t.region.start..<t.region.end : 0..<t.clip.count)
+                let range = t.region.reverse
+                    ? bounds.lowerBound..<max(bounds.lowerBound+8,frame+1)
+                    : min(bounds.upperBound-8,frame)..<bounds.upperBound
+                preview(range, once: true, fromCue: true)
+            } else {
+                preview(selection, once: true)
+            }
             return
         }
         if check(drift_play(host, !playing)) {
@@ -162,10 +221,11 @@ final class Session: ObservableObject {
         check(drift_compare(host, gains.0, gains.1))
     }
 
-    func preview(_ range: Range<Int>, once: Bool = false) {
+    func preview(_ range: Range<Int>, once: Bool = false, fromCue: Bool = false) {
         guard ready, !playing, !busy, projectTask == nil, let t = current else { return }
         if takePreview != nil || listening != nil { stopListening() }
-        let r = t.region.selecting(range)
+        var r = t.region.selecting(range)
+        if fromCue { r.fadeIn = 0 }
         guard r.valid(t.clip.count) else { return }
         func start(_ match: Float) {
             ratio = match
@@ -270,7 +330,7 @@ final class Session: ObservableObject {
         p.mode = 0
         p.mute = 0
         p.solo = 0
-        let layer = Track(id: slot, clip: t.clip, p: p, repairs: t.repairs, rendered: t.rendered)
+        let layer = Track(id: slot, clip: t.clip, p: p, repairs: t.repairs, rendered: t.rendered, label: t.name + " selection")
         guard load(layer) else { return }
         tracks.append(layer)
         selected = slot
@@ -296,6 +356,7 @@ final class Session: ObservableObject {
         guard audition == nil else { return }
         if !ready || check(drift_load(host,UInt32(id),DriftParams(),nil,0)) {
             dirty = true
+            waveViews[id] = nil
             past[id] = nil
             future[id] = nil
             tracks.removeAll { $0.id == id }
@@ -403,7 +464,7 @@ final class Session: ObservableObject {
         else {
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.wav]
-            panel.nameFieldStringValue = (options.scope == .scene ? title : current?.clip.name ?? title) + ".wav"
+            panel.nameFieldStringValue = (options.scope == .scene ? title : current?.name ?? title) + ".wav"
             guard panel.runModal() == .OK, let chosen = panel.url else { return }
             url = chosen
         }
@@ -468,6 +529,9 @@ final class Session: ObservableObject {
     }
 
     private func install(_ scene: Project, url: URL?) {
+        waveViews.removeAll()
+        cue = nil
+        waveRange = nil
         lastExport = nil
         projectID = UUID()
         editingWave = false

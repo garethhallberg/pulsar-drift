@@ -51,6 +51,7 @@ struct Region: Codable, Equatable {
 private struct Layer: Codable {
     let id: Int
     let name, media: String
+    let label: String?
     let frames: Int
     let region: Region?
     let repairs: Repairs?
@@ -61,6 +62,7 @@ private struct Layer: Codable {
     init(_ t: Track, media: String) {
         id = t.id
         name = t.clip.name
+        label = t.label
         self.media = media
         frames = t.clip.count
         region = t.region
@@ -150,7 +152,7 @@ struct Project {
                 guard clip.count == layer.frames else { throw DriftError("Unexpected length for \(layer.name).") }
             }
             let settings = layer.repairs ?? Repairs()
-            return Track(id: layer.id, clip: clip, p: p, repairs: settings, rendered: try settings.render(clip), plan: layer.plan ?? ExtensionPlan())
+            return Track(id: layer.id, clip: clip, p: p, repairs: settings, rendered: try settings.render(clip), plan: layer.plan ?? ExtensionPlan(), label: layer.label)
         }
         let takes = try m.takes.map { try file($0, in: url) }
         return Project(tracks: tracks, selected: m.selected, wind: m.wind, monitor: m.monitor, takes: takes, extensions: m.extensions ?? [])

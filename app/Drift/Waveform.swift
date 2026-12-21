@@ -12,6 +12,8 @@ struct Waveform: View {
     @State private var offset = 0
     @State private var span: Int
     @State private var anchor: Int?
+    @State private var fadeSide: Bool?
+    @State private var grabbedEdge = false
     @State private var tab = 0
     @State private var donor: Range<Int>?
     @State private var fadeDraft: Region?
@@ -19,8 +21,10 @@ struct Waveform: View {
     init(s: Session, track: Track) {
         self.s = s
         self.track = track
-        _selection = State(initialValue: track.region.start..<track.region.end)
-        _span = State(initialValue: track.clip.count)
+        let saved = s.waveViews[track.id]
+        _selection = State(initialValue: saved?.selection ?? (track.region.start..<track.region.end))
+        _offset = State(initialValue: saved?.offset ?? 0)
+        _span = State(initialValue: saved?.span ?? track.clip.count)
     }
 
     var n: Int { track.clip.count }
@@ -60,10 +64,26 @@ struct Waveform: View {
             if s.playing && s.audition == nil { s.toggle() }
             if s.takePreview != nil { s.stopListening() }
             s.listen = .processed
+            s.cue = s.waveViews[track.id]?.cue
             s.waveRange = selection
             if s.openExtend { tab = 3; s.openExtend = false }
         }
-        .onChange(of: selection) { _, newValue in s.waveRange = newValue }
+        .onChange(of: selection) { _, value in
+            s.cue = nil
+            s.waveRange = value
+            remember()
+        }
+        .onChange(of: s.waveRange) { _, value in
+            if let value, s.selected == track.id, value != selection { selection = value }
+        }
+        .onChange(of: offset) { remember() }
+        .onChange(of: span) { remember() }
+        .onChange(of: s.cue) { remember() }
+    }
+
+    func remember() {
+        guard track.id == s.selected else { return }
+        s.waveViews[track.id] = WaveViewState(selection: selection, offset: offset, span: span, cue: s.cue)
     }
 
     var editor: some View {
@@ -71,7 +91,7 @@ struct Waveform: View {
             HStack {
                 Button { s.editingWave = false } label: { Label("Layers", systemImage: "chevron.left") }
                     .disabled(s.audition != nil)
-                Text(track.clip.name).font(.headline).lineLimit(1)
+                Text(track.name).font(.headline).lineLimit(1)
                 Spacer()
                 Button { s.undoRegion() } label: { Image(systemName: "arrow.uturn.backward") }
                     .help("Undo waveform edit").disabled(!s.canUndo)
@@ -82,6 +102,11 @@ struct Waveform: View {
             HStack {
                 Text("Source").foregroundStyle(.secondary)
                 Text(seconds(n)).monospacedDigit()
+                if let cue = s.cue {
+                    Button { s.cue = nil } label: {
+                        Label(seconds(cue), systemImage: "xmark.circle")
+                    }.help("Clear playhead and play the selection again").disabled(s.playing)
+                }
                 Spacer()
                 Button { zoom(span*2, center: offset+span/2) } label: { Image(systemName:"minus.magnifyingglass") }
                     .disabled(span == n)
@@ -108,7 +133,7 @@ struct Waveform: View {
                 Text(seconds(selection.lowerBound) + " – " + seconds(selection.upperBound)).monospacedDigit()
                 Spacer()
                 Text(seconds(selection.count)).monospacedDigit().foregroundStyle(tint)
-                Button("Select all") { selection = 0..<n }.keyboardShortcut("a").disabled(s.audition != nil)
+                Button("Select all") { s.cue = nil; selection = 0..<n }.keyboardShortcut("a").disabled(s.audition != nil)
             }
             HStack {
                 Button {
@@ -118,7 +143,9 @@ struct Waveform: View {
                 }.disabled(!s.ready || (blocked && s.audition == nil))
                 Spacer()
                 Group {
-                    Button("Trim") { s.apply(region.selecting(selection)) }.keyboardShortcut("t")
+                    Button("Crop to selection") { s.cue = nil; s.apply(region.selecting(selection)) }
+                        .buttonStyle(.borderedProminent).tint(sea).foregroundStyle(ink).keyboardShortcut("t")
+                        .help("Keep the highlighted audio on this layer (⌘T). The source remains intact.")
                         .disabled(selection == region.start..<region.end)
                     Button("New layer") { s.extract(selection) }.disabled(s.tracks.count >= 8)
                     Button {
@@ -134,7 +161,7 @@ struct Waveform: View {
                 fade("Fade in", key: \.fadeIn)
                 fade("Fade out", key: \.fadeOut)
             }.disabled(blocked)
-            Text(s.playing ? "Stop playback to edit the layer." : "Drag to select or adjust either edge. Space plays the selection once. Trim sets the playback region.")
+            Text(s.playing ? "Stop playback to edit the layer." : "Click to cue · Drag to select · Drag orange handles to fade · Space to listen")
                 .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(18)
@@ -212,6 +239,13 @@ struct Waveform: View {
                     Rectangle().fill(tint).frame(width: 2).offset(x: edge-1)
                     RoundedRectangle(cornerRadius: 2).fill(tint).frame(width: 9,height: 16).offset(x: edge-4.5)
                 }
+                if !blocked {
+                    fadeGrip(leftSide: true, k: k)
+                    fadeGrip(leftSide: false, k: k)
+                }
+                if !s.playing, let cue = s.cue {
+                    Rectangle().fill(.white).frame(width: 1.5).offset(x: CGFloat(cue-offset)*k)
+                }
                 if s.playing && s.positions[track.id] != UInt64.max {
                     let position = Int(s.positions[track.id])
                     let frame = playing.reverse ? playing.end-1-position : playing.start+position
@@ -220,30 +254,74 @@ struct Waveform: View {
             }
             .frame(width: width, height: geo.size.height, alignment: .topLeading)
             .clipped().contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-                guard s.audition == nil else { return }
-                let x = drag.startLocation.x
-                if anchor == nil {
-                    if abs(x-left) <= 7 { anchor = selection.upperBound }
-                    else if abs(x-right) <= 7 { anchor = selection.lowerBound }
-                    else {
-                        let start = min(n-8,max(0,offset+Int(x/k)))
-                        anchor = start
-                        // A click sets an in-point. Only a drag should create a tiny selection.
-                        if drag.translation.width == 0 {
-                            let end = [selection.upperBound, region.end, n].first { $0 >= start+8 } ?? n
-                            selection = start..<end
-                            return
-                        }
-                    }
-                }
-                let a = anchor ?? 0
-                let b = min(n,max(0,offset+Int((drag.location.x/k).rounded())))
-                let start = min(n-8,min(a,b))
-                selection = start..<max(start+8,max(a,b))
-            }.onEnded { _ in anchor = nil })
+            .gesture(waveGesture(k: k, left: left, right: right))
         }.frame(minHeight: 124, maxHeight: .infinity)
     }
+    // Stagger the two grips so they stay reachable even when the fades meet.
+    func grip(_ leftSide: Bool, _ k: CGFloat) -> CGPoint {
+        let r = region.selecting(selection)
+        let frames = leftSide != r.reverse ? r.fadeIn : r.fadeOut
+        let edge = leftSide ? r.start : r.end
+        let distance = max(7, CGFloat(frames)*k)
+        return CGPoint(x: CGFloat(edge-offset)*k + (leftSide ? distance : -distance), y: leftSide ? 24 : 42)
+    }
+
+    func fadeGrip(leftSide: Bool, k: CGFloat) -> some View {
+        let point = grip(leftSide, k)
+        return Circle().fill(.orange).frame(width: 12, height: 12)
+            .overlay(Circle().stroke(.black.opacity(0.65), lineWidth: 1))
+            .offset(x: point.x-6, y: point.y-6)
+            .help(leftSide != region.reverse ? "Drag to set fade in" : "Drag to set fade out")
+    }
+
+    func waveGesture(k: CGFloat, left: CGFloat, right: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0).onChanged { drag in
+            guard !s.playing else { return }
+            let x = drag.startLocation.x
+            if anchor == nil {
+                anchor = min(n-8,max(0,offset+Int((x/k).rounded())))
+                if !blocked {
+                    fadeSide = [true,false].first { side in
+                        let point = grip(side, k)
+                        return abs(x-point.x) <= 9 && abs(drag.startLocation.y-point.y) <= 9
+                    }
+                }
+                if fadeSide == nil {
+                    if abs(x-left) <= 7 && abs(x-left) <= abs(x-right) {
+                        anchor = selection.upperBound
+                        grabbedEdge = true
+                    } else if abs(x-right) <= 7 {
+                        anchor = selection.lowerBound
+                        grabbedEdge = true
+                    }
+                }
+            }
+            guard let a = anchor else { return }
+            if let side = fadeSide {
+                guard !blocked, drag.translation.width != 0 || fadeDraft != nil else { return }
+                var draft = track.region
+                let key: WritableKeyPath<Region, Int> = side != draft.reverse ? \.fadeIn : \.fadeOut
+                let delta = Int((drag.translation.width/k).rounded()) * (side ? 1 : -1)
+                let initial = draft.selecting(selection)[keyPath: key]
+                draft[keyPath: key] = min(draft.length, selection.count, max(0,initial+delta))
+                fadeDraft = draft
+                return
+            }
+            guard drag.translation.width != 0 else { return }
+            let b = min(n,max(0,offset+Int((drag.location.x/k).rounded())))
+            let start = min(n-8,min(a,b))
+            selection = start..<max(start+8,max(a,b))
+        }.onEnded { drag in
+            defer { anchor = nil; fadeSide = nil; grabbedEdge = false; fadeDraft = nil }
+            guard !s.playing, anchor != nil else { return }
+            if let draft = fadeDraft {
+                s.apply(draft)
+            } else if !grabbedEdge && fadeSide == nil && drag.translation.width == 0 {
+                s.cue = min(n-1,max(0,offset+Int((drag.location.x/k).rounded())))
+            }
+        }
+    }
+
 }
 
 private struct StereoTrace: View, Equatable {

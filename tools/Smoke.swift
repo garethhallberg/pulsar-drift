@@ -103,6 +103,18 @@ struct Smoke {
                 throw DriftError("Crop failed to stop after 12000 frames. History \(editor.history)")
             }
             precondition(editor.current?.region == Region(6000,36000))
+            editor.cue = 18000
+            editor.toggle()
+            precondition(editor.audition?.start == 18000 && editor.audition?.end == 24000)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+            precondition(!editor.playing && editor.history == 18000 && editor.waveRange == 12000..<24000)
+            editor.edit(1) { $0.region.reverse = 1 }
+            editor.toggle()
+            precondition(editor.audition?.start == 12000 && editor.audition?.end == 18001)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+            precondition(!editor.playing && editor.history == 24001)
+            editor.cue = nil
+            print("Cue playback in both directions preserved the crop.")
             editor.toggle()
             editor.toggle()
             editor.toggle()
